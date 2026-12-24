@@ -139,4 +139,4 @@ ASAN_OPTIONS=detect_leaks=1 moon test --target native tests/memory_stress_test.m
 
 ## 开源协议
 
-Apache-2.0
+MIT，见 [LICENSE](LICENSE)。第三方组件（V8、`unmbt/ts-strip`、`moonbitlang/core` 等）沿用各自许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

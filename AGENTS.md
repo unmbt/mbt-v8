@@ -3,7 +3,7 @@
 > **模块标识**：`unmbt/v8`（MoonBit Native 高性能 V8 引擎绑定——薄 C++20 Shim `v8_shim.cc` + 预编译 `libv8_monolith` 静态库，**零 Rust 工具链依赖**）  
 > **支持目标**：仅 **`native` 后端**（`preferred_target = "native"`，`supported_targets = "native"`）  
 > **目标编译器与工具链**：MoonBit `v1.0.0-rc1+`（`moon 0.1.20261126+`）+ 系统 C++20 工具链（Clang / GCC / MSVC），现代 `moon.mod` / `moon.pkg` DSL  
-> **许可协议**：Apache-2.0  
+> **许可协议**：MIT（第三方依赖许可见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)）  
 > **文档用途**：面向 AI 编码智能体的顶层协作入口、C ABI / 双 GC 内存安全红线与阶段门禁。在修改任何代码前，必须先阅读本总纲与 [`docs/README.md`](./docs/README.md)，再按任务加载 `docs/spec/`、`docs/architecture/` 与 `docs/decisions/` 下的专项文档。
 
 ## 1. SDD 规格文档导航索引

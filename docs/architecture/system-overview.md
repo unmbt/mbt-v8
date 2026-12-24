@@ -99,7 +99,7 @@ mbt-v8/
 name = "unmbt/v8"
 version = "0.1.0"
 source = "src"
-license = "Apache-2.0"
+license = "MIT"
 preferred_target = "native"
 supported_targets = "native"
 description = "High-performance V8 JavaScript engine bindings for MoonBit Native via thin C++ shim"

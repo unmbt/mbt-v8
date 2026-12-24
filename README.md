@@ -139,4 +139,4 @@ ASAN_OPTIONS=detect_leaks=1 moon test --target native tests/memory_stress_test.m
 
 ## License
 
-Apache-2.0
+MIT, see [LICENSE](LICENSE). Third-party components (V8, `unmbt/ts-strip`, `moonbitlang/core`, ...) keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

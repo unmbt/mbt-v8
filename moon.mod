@@ -8,7 +8,7 @@ readme = "README.md"
 
 repository = "https://github.com/unmbt/mbt-v8"
 
-license = "Apache-2.0"
+license = "MIT"
 
 keywords = [ "v8", "javascript", "engine", "ffi", "native" ]
 
