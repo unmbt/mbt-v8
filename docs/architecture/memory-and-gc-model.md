@@ -115,9 +115,9 @@ sequenceDiagram
 1. **为什么使用 `FuncRef` 而非 `foreign_library` + `#export_name`？**
    - `mbt-v8` 是一个普通的 MoonBit `library` 包（由 MoonBit 主程序驱动），而非被外部 C 主程序嵌入的 `foreign_library`。
    - MoonBit 支持将无捕获的顶层闭函数作为 `FuncRef[(Int32, Int32, Bytes) -> Bytes]` 直接传递给 C++ 存储为普通 C 函数指针 `moonbit_bytes_t (*)(int32_t, int32_t, moonbit_bytes_t)`，无需特殊链接模式，兼容 `moon test` 与任意用户可执行包！
-2. **跨回调边界的引用计数规范**：
-   - C++ 调用 MoonBit `FuncRef` 时，传入的 `args_bytes`（由 `moonbit_make_bytes` 创建，初始 RC=1）**所有权转交给 MoonBit 参数**（若 MoonBit 侧约定常规 owned 参数，MoonBit 函数退出时会自动 `decref(args_bytes)`；**严禁** C++ 在调用后再次 `decref(args_bytes)` 导致 Double-Free！务必在 Phase 2 结合 ASan 与生成的 C 代码验证参数 RC 语义）。
-   - MoonBit `FuncRef` 返回的 `reply_bytes` 所有权归调用方 C++，C++ 拷贝完结果数据进入 V8 后**必须**调用 `moonbit_decref(reply_bytes)` 防止泄漏！
+2. **跨回调边界的引用计数规范（已通过 Phase 2 生成 C 审计 + ASan 实测锁定）**：
+   - MoonBit Native 常规函数（包括 `FuncRef` 目标函数）采用**借用参数约定（caller-owned）**：C++ 侧通过 `moonbit_make_bytes` 分配 `args_bytes`（RC=1）传给 `FuncRef` 后，MoonBit 函数退出时**不会** `decref(args_bytes)`，因此 C++ 必须在 `dispatcher(...)` 返回后立即调用 `moonbit_decref(args_bytes)` 防止每次回调泄漏；
+   - MoonBit `FuncRef` 返回的 `reply_bytes` 所有权归调用方 C++（RC=1），C++ 拷贝完结果数据进入 V8 后**必须**调用 `moonbit_decref(reply_bytes)` 防止泄漏！
 3. **重入安全（JS → MoonBit → JS）**：
    - 宿主函数内部完全可以再次调用 `ctx.eval_js(...)`！
    - V8 的 `v8::Locker` 对同一线程是**可重入**的，`HandleScope` 与 `TryCatch` 是严格栈嵌套的；

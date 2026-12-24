@@ -1,0 +1,180 @@
+# GitHub Actions CI template for building pinned prebuilt libv8_monolith releases
+# across macOS (arm64), Linux (x64), and Windows (x64).
+#
+# Copy to `.github/workflows/build_v8.yml` and trigger via `workflow_dispatch`
+# or a `v8-*` tag push to publish standard archives containing:
+#   - include/
+#   - lib/libv8_monolith.a (or lib/v8_monolith.lib on Windows)
+#   - build_meta.json (exact V8 version, GN args, and ABI macros)
+#   - SHA256SUMS.txt
+
+name: Build Prebuilt libv8_monolith
+
+on:
+  workflow_dispatch:
+    inputs:
+      v8_version:
+        description: "Pinned V8 version tag (e.g. 13.1.201.22)"
+        required: true
+        default: "13.1.201.22"
+      publish_release:
+        description: "Publish artifacts to a GitHub Release"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v8-*"
+
+permissions:
+  contents: write
+
+env:
+  V8_VERSION: ${{ inputs.v8_version || '13.1.201.22' }}
+
+jobs:
+  build:
+    name: Build V8 (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-15
+            cpu: arm64
+            ext: tar.gz
+            lib_name: libv8_monolith.a
+          - target: linux-x64
+            os: ubuntu-24.04
+            cpu: x64
+            ext: tar.gz
+            lib_name: libv8_monolith.a
+          - target: win32-x64
+            os: windows-2022
+            cpu: x64
+            ext: zip
+            lib_name: v8_monolith.lib
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout depot_tools
+        shell: bash
+        run: |
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$GITHUB_WORKSPACE/depot_tools"
+          echo "$GITHUB_WORKSPACE/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Fetch V8 source
+        shell: bash
+        env:
+          DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/v8-src"
+          cd "$GITHUB_WORKSPACE/v8-src"
+          fetch v8
+          cd v8
+          git fetch origin "refs/tags/${V8_VERSION}:refs/tags/${V8_VERSION}"
+          git checkout "refs/tags/${V8_VERSION}"
+          gclient sync -D
+
+      - name: Generate GN build files (use_custom_libcxx = false)
+        shell: bash
+        env:
+          DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
+        run: |
+          cd "$GITHUB_WORKSPACE/v8-src/v8"
+          cat > args.gn <<EOF
+          is_debug = false
+          is_component_build = false
+          target_cpu = "${{ matrix.cpu }}"
+          v8_target_cpu = "${{ matrix.cpu }}"
+          v8_monolithic = true
+          v8_use_external_startup_data = false
+          v8_enable_i18n_support = false
+          v8_enable_test_features = false
+          use_custom_libcxx = false
+          symbol_level = 0
+          strip_debug_info = true
+          treat_warnings_as_errors = false
+          EOF
+          mkdir -p out/release
+          cp args.gn out/release/args.gn
+          gn gen out/release
+          gn args out/release --list > "$GITHUB_WORKSPACE/gn-args-${{ matrix.target }}.txt"
+
+      - name: Compile v8_monolith
+        shell: bash
+        env:
+          DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
+        run: |
+          cd "$GITHUB_WORKSPACE/v8-src/v8"
+          ninja -C out/release v8_monolith
+
+      - name: Package standard archive + build_meta.json
+        shell: bash
+        run: |
+          STAGE="$GITHUB_WORKSPACE/v8-${V8_VERSION}-${{ matrix.target }}"
+          mkdir -p "$STAGE/include" "$STAGE/lib"
+          cp -R "$GITHUB_WORKSPACE/v8-src/v8/include/." "$STAGE/include/"
+          cp "$GITHUB_WORKSPACE/v8-src/v8/out/release/obj/${{ matrix.lib_name }}" "$STAGE/lib/"
+          cp "$GITHUB_WORKSPACE/gn-args-${{ matrix.target }}.txt" "$STAGE/gn-args.txt"
+          cat > "$STAGE/build_meta.json" <<EOF
+          {
+            "version": "${V8_VERSION}",
+            "target": "${{ matrix.target }}",
+            "lib": "lib/${{ matrix.lib_name }}",
+            "use_custom_libcxx": false,
+            "v8_monolithic": true,
+            "v8_use_external_startup_data": false,
+            "v8_enable_i18n_support": false,
+            "defines": [
+              "V8_COMPRESS_POINTERS",
+              "V8_COMPRESS_POINTERS_IN_SHARED_CAGE",
+              "V8_31BIT_SMIS_ON_64BIT_ARCH",
+              "V8_ENABLE_SANDBOX"
+            ]
+          }
+          EOF
+
+          ARCHIVE="v8-${V8_VERSION}-${{ matrix.target }}.${{ matrix.ext }}"
+          cd "$GITHUB_WORKSPACE"
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            7z a -tzip "$ARCHIVE" "v8-${V8_VERSION}-${{ matrix.target }}"
+          else
+            tar -czf "$ARCHIVE" "v8-${V8_VERSION}-${{ matrix.target }}"
+          fi
+          sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: v8-${{ matrix.target }}
+          path: |
+            v8-*-${{ matrix.target }}.${{ matrix.ext }}
+            v8-*-${{ matrix.target }}.${{ matrix.ext }}.sha256
+          retention-days: 14
+
+  release:
+    needs: build
+    if: ${{ inputs.publish_release == true || startsWith(github.ref, 'refs/tags/v8-') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist
+          cat *.sha256 | sort > SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v8-${{ env.V8_VERSION }}
+          name: V8 Monolith ${{ env.V8_VERSION }}
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+            dist/SHA256SUMS.txt

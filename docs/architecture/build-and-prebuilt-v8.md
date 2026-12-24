@@ -24,13 +24,24 @@
      └── build_meta.json     # 精确记录 gn args（指针压缩/沙箱/libc++/V8 版本），用于校验 ABI 宏
      ```
 
-### 自动化拉取脚本（`scripts/fetch_v8.mjs`）
+### 自动化拉取脚本（`scripts/fetch_v8.mbtx`）
 
-职责规范：
-1. 自动检测 `process.platform` + `process.arch`（并支持 `MBT_V8_PLATFORM`、`MBT_V8_CACHE_DIR`、`MBT_V8_LOCAL_ARCHIVE` 离线覆盖环境变量）；
-2. 读取版本与 SHA-256 校验清单（锁定 V8 版本，禁止拉取飘忽的 `latest`）；
-3. 下载至本地缓存目录，**强制校验 SHA-256**，校验失败立即删除损坏文件并以非零码退出；
-4. 解压至 `third_party/v8/` 并依据 `build_meta.json` 校验或生成当前平台的编译/链接标志提示。
+采用纯 MoonBit `.mbtx` 实现（`moonx scripts/fetch_v8.mbtx --configure`，零 Node.js 依赖，详见 [ADR-006](../decisions/006-mbtx-automation-and-msvc-cxx-adapter.md)）：
+1. 自动检测当前 OS 与架构（支持 `MBT_V8_PLATFORM`、`MBT_V8_CACHE_DIR`、`MBT_V8_LOCAL_ARCHIVE`、`MBT_V8_SHA256`、`MBT_V8_FORCE` 覆盖环境变量）；
+2. **国内网络与代理优先级链（高 → 低）**：
+   - `MBT_V8_PROXY`：脚本专用显式代理（自动补全 `http://` 前缀并传给 `curl -x`，日志自动脱敏凭据）；
+   - 标准环境变量：`HTTPS_PROXY` / `https_proxy` / `ALL_PROXY` / `all_proxy` / `HTTP_PROXY` / `http_proxy`（由 `curl` 原生识别，同时遵守 `NO_PROXY`）；
+   - 自动探测系统代理（上述变量均未设置且未设 `MBT_V8_NO_SYSTEM_PROXY=1` 时）：
+     - Windows：通过 `reg.exe` 查询 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 的 `ProxyEnable` 与 `ProxyServer`（兼容单地址与 `http=...;https=...;socks=...` 多协议格式）；
+     - macOS：通过 `scutil --proxy` 读取 `HTTPSEnable` / `HTTPEnable` / `SOCKSEnable`；
+     - Linux：依赖标准环境变量；
+3. **镜像与离线兜底**：
+   - `MBT_V8_URL`：直接覆盖完整下载地址；
+   - `MBT_V8_MIRROR`：配置 GitHub Release 加速镜像前缀（支持前缀自动拼接或 `{url}` 占位符）；
+   - `MBT_V8_LOCAL_ARCHIVE`：指向本地手动下载的压缩包，跳过网络下载；
+   - 支持 `--dry-run` 仅打印解析后的目标、URL 与代理来源。
+4. **强制校验不打折**：无论走显式代理、系统代理、国内镜像还是离线包，解压前都执行内置纯 MoonBit SHA-256 校验，校验失败立即删除损坏缓存并以非零码退出；
+5. 解压并标准化为 `third_party/v8/{include,lib,build_meta.json}`，传入 `--configure` 时按 `build_meta.json` 与当前 OS 自动生成/对齐 `src/moon.pkg`。
 
 ---
 
@@ -81,7 +92,7 @@ V8 头文件大量依赖编译期宏决定 `v8::Isolate` / `v8::Value` / `v8::in
 
 由于 GCC/Clang 与 MSVC 的编译器标志语法不兼容，建议在 Phase 0 采用清晰、可重复的工程化方式管理链接标志：
 - 在 `src/moon.pkg` 中使用现代 DSL 语法（严禁使用废弃的 `moon.pkg.json`）；
-- 可在 `scripts/fetch_v8.mjs` 拉取并校验完本机 `third_party/v8/` 后，同时校验 `build_meta.json` 与当前 OS 工具链，并输出/生成对应的链接配置（或配合 `moon.pkg` 平台条件 / `dev_build` 规则）；
+- 在 `scripts/fetch_v8.mbtx --configure` 拉取并校验完本机 `third_party/v8/` 后，同时依据 `build_meta.json` 与当前 OS 工具链自动生成对齐的 `src/moon.pkg` 链接配置（Windows MSVC 通过 `scripts/win/cxx.cmd` → `scripts/cxx_stub.mbtx` 补齐 `/std:c++20 /Zc:__cplusplus /EHsc /MT`）；
 - 保持 `third_party/v8/` 加入 `.gitignore`，不将数百 MB 的二进制静态库提交进 Git 仓库。
 
 ---
@@ -107,7 +118,14 @@ V8 头文件大量依赖编译期宏决定 `v8::Isolate` / `v8::Value` / `v8::in
    moon test --target native --release -v --target-dir _build-asan tests/memory_stress_test.mbt
    ```
 
-### Windows（MSVC）验证思路
+### Windows（MSVC）验证思路（Phase 2 已实测通过）
 
-- 使用 MSVC `/fsanitize=address` + `MOONBIT_ALLOCATOR=system` + 独立 `--target-dir _build-asan`，确保 `clang_rt.asan_dynamic-x86_64.dll` 位于 `PATH`。
-- 若本机 Windows MSVC ASan 不含 LeakSanitizer（LSan），则需在 CI Linux 跑完整 `ASAN_OPTIONS=detect_leaks=1` 门禁作为 Phase 2 最终签收证据。
+- 与非 ASan 编译的预编译 `v8_monolith.lib` 静态链接时，MSVC 17.6+ 需要给 `v8_shim.cc` 传入 `/D_DISABLE_STRING_ANNOTATION /D_DISABLE_VECTOR_ANNOTATION` 避免 `LNK2038` STL 标注不匹配（`scripts/cxx_stub.mbtx` 在 `MBT_V8_ASAN=1` 时自动注入 `/fsanitize=address /Z7 /D_DISABLE_STRING_ANNOTATION /D_DISABLE_VECTOR_ANNOTATION`）。
+- 临时在 `src/moon.pkg` 的 `link.native` 加入 `"cc-flags": "/Z7 /fsanitize=address"` 后执行：
+  ```bat
+  set "MBT_V8_ASAN=1"
+  set "MOONBIT_ALLOCATOR=system"
+  set "ASAN_OPTIONS=detect_leaks=0:halt_on_error=1"
+  moon test --target native --release -v --target-dir _build-asan
+  ```
+- 由于 Windows MSVC ASan 不含 LeakSanitizer（LSan），本机同步配合 `src/memory_wbtest.mbt` 原子计数归零校验（`live_isolates/contexts/values == 0` & `host_registry == 0`），并在 Linux CI 补跑 `ASAN_OPTIONS=detect_leaks=1` 作为跨平台 LSan 签收。

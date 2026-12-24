@@ -43,7 +43,7 @@ flowchart TB
 | **MoonBit 安全高层 API** | 提供面向用户的 `Isolate`、`Context`、`V8Value`、`V8Error`、宿主函数注册、Code Cache、Snapshot、ESM、TS 擦除与异步微任务驱动 | 绝不暴露裸指针、`extern "C"` 符号或手动引用计数操作 |
 | **MoonBit 私有 FFI 层（`ffi.mbt`）** | 声明私有 `extern "C"` 绑定、显式标注 `#borrow`/`#owned`、桥接 `Ref[T]` 输出参数与 `Int32` 布尔值 | 仅作薄声明，不包含业务逻辑 |
 | **薄 C++20 Shim（`v8_shim.cc`）** | 承接全部 V8 C++ API、收敛所有栈上 RAII 作用域、维护 `MbtIsolate` 原子引用计数、处理 `TryCatch` 到 `V8ErrorOut` 转换、实现 `moonbit_make_external_object` 封装与 Slot-ID 回调转发 | **所有导出函数必须 `extern "C"` + `MOONBIT_FFI_EXPORT`**；不得向 MoonBit 返回裸 `v8::Local` 或 `NULL` 外部对象 |
-| **预编译 `libv8_monolith`** | 提供单文件静态链接的 V8 引擎本体与 `include/` 头文件 | 通过 `scripts/fetch_v8.mjs` 按 OS/Arch 拉取并校验 SHA-256，绝不在本地源码编译 |
+| **预编译 `libv8_monolith`** | 提供单文件静态链接的 V8 引擎本体与 `include/` 头文件 | 通过 `moonx scripts/fetch_v8.mbtx` 按 OS/Arch 拉取并校验 SHA-256，绝不在本地源码编译 |
 
 ---
 
@@ -57,7 +57,10 @@ mbt-v8/
 ├── README.zh.md
 ├── docs/                         # 本 SDD 文档体系
 ├── scripts/
-│   ├── fetch_v8.mjs              # 按 OS/Arch 自动下载、校验 SHA-256 并解压预编译 libv8_monolith 与 headers
+│   ├── fetch_v8.mbtx             # 纯 MoonBit 脚本：按 OS/Arch 自动下载、校验 SHA-256、解压并对齐 src/moon.pkg
+│   ├── cxx_stub.mbtx             # Windows MSVC C++20 stub 编译适配器（/std:c++20 /Zc:__cplusplus /MT）
+│   ├── ar_stub.mbtx              # Windows MSVC 归档适配器（ar -> lib.exe）
+│   ├── win/                      # Windows 1 行 @moonx 启动入口（cxx.cmd / ar.cmd）
 │   └── build_v8_ci.yml           # GitHub Actions 模板：产出三平台标准 libv8_monolith Release
 ├── third_party/
 │   └── v8/                       # .gitignore 忽略；由 fetch_v8.mjs 落盘 include/ 与 lib/libv8_monolith.*

@@ -1,0 +1,896 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+----
+
+///|
+let v8_version : String = "13.1.201.22"
+
+///|
+struct TargetSpec {
+  target : String
+  filename : String
+  url : String
+  sha256 : String
+  lib_name : String
+}
+
+///|
+fn target_spec(target : String) -> TargetSpec? {
+  let base = "https://github.com/kuoruan/libv8/releases/download/v" +
+    v8_version +
+    "/"
+  match target {
+    "win32-x64" =>
+      Some({
+        target: "win32-x64",
+        filename: "v8_Windows_x64.7z",
+        url: base + "v8_Windows_x64.7z",
+        sha256: "baaf107cfadf9c464f44b53f29155c59eb71a86a1ff63db5fe25dc76a6c92259",
+        lib_name: "v8_monolith.lib",
+      })
+    "linux-x64" =>
+      Some({
+        target: "linux-x64",
+        filename: "v8_Linux_x64.tar.xz",
+        url: base + "v8_Linux_x64.tar.xz",
+        sha256: "",
+        lib_name: "libv8_monolith.a",
+      })
+    "darwin-arm64" =>
+      Some({
+        target: "darwin-arm64",
+        filename: "v8_macOS_arm64.tar.xz",
+        url: base + "v8_macOS_arm64.tar.xz",
+        sha256: "",
+        lib_name: "libv8_monolith.a",
+      })
+    "darwin-x64" =>
+      Some({
+        target: "darwin-x64",
+        filename: "v8_macOS_x64.tar.xz",
+        url: base + "v8_macOS_x64.tar.xz",
+        sha256: "",
+        lib_name: "libv8_monolith.a",
+      })
+    _ => None
+  }
+}
+
+///|
+let sha256_k : FixedArray[UInt] = [
+  0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U,
+  0xab1c5ed5U, 0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU,
+  0x9bdc06a7U, 0xc19bf174U, 0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU,
+  0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU, 0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
+  0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U, 0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU,
+  0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U, 0xa2bfe8a1U, 0xa81a664bU,
+  0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U, 0x19a4c116U,
+  0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+  0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U,
+  0xc67178f2U,
+]
+
+///|
+fn rotr(x : UInt, n : Int) -> UInt {
+  (x >> n) | (x << (32 - n))
+}
+
+///|
+fn sha256_compress_block(
+  state : FixedArray[UInt],
+  w : FixedArray[UInt],
+  get_byte : (Int) -> Byte,
+  base : Int,
+) -> Unit {
+  for i in 0..<16 {
+    let idx = base + i * 4
+    w[i] = (get_byte(idx).to_uint() << 24) |
+      (get_byte(idx + 1).to_uint() << 16) |
+      (get_byte(idx + 2).to_uint() << 8) |
+      get_byte(idx + 3).to_uint()
+  }
+  for i in 16..<64 {
+    let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3)
+    let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10)
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1
+  }
+  let mut a = state[0]
+  let mut b = state[1]
+  let mut c = state[2]
+  let mut d = state[3]
+  let mut e = state[4]
+  let mut f = state[5]
+  let mut g = state[6]
+  let mut h = state[7]
+  for i in 0..<64 {
+    let s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+    let ch = (e & f) ^ (e.lnot() & g)
+    let temp1 = h + s1 + ch + sha256_k[i] + w[i]
+    let s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+    let maj = (a & b) ^ (a & c) ^ (b & c)
+    let temp2 = s0 + maj
+    h = g
+    g = f
+    f = e
+    e = d + temp1
+    d = c
+    c = b
+    b = a
+    a = temp1 + temp2
+  }
+  state[0] = state[0] + a
+  state[1] = state[1] + b
+  state[2] = state[2] + c
+  state[3] = state[3] + d
+  state[4] = state[4] + e
+  state[5] = state[5] + f
+  state[6] = state[6] + g
+  state[7] = state[7] + h
+}
+
+///|
+fn sha256_hex(data : Bytes) -> String {
+  let state : FixedArray[UInt] = [
+    0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU,
+    0x1f83d9abU, 0x5be0cd19U,
+  ]
+  let w = FixedArray::make(64, 0U)
+  let len = data.length()
+  let full_blocks = len / 64
+  for blk in 0..<full_blocks {
+    sha256_compress_block(state, w, i => data[i], blk * 64)
+  }
+
+  let rem = len % 64
+  let tail_len = if rem + 9 <= 64 { 64 } else { 128 }
+  let tail = FixedArray::make(tail_len, b'\x00')
+  let offset = full_blocks * 64
+  for i in 0..<rem {
+    tail[i] = data[offset + i]
+  }
+  tail[rem] = b'\x80'
+  let bit_len : UInt64 = len.to_uint64() * 8UL
+  for i in 0..<8 {
+    let shift = (7 - i) * 8
+    tail[tail_len - 8 + i] = ((bit_len >> shift) & 0xffUL).to_byte()
+  }
+  let tail_blocks = tail_len / 64
+  for blk in 0..<tail_blocks {
+    sha256_compress_block(state, w, i => tail[i], blk * 64)
+  }
+
+  let hex_chars = "0123456789abcdef"
+  let sb = StringBuilder(capacity=64)
+  for word in state {
+    for shift_idx in 0..<8 {
+      let nibble = ((word >> ((7 - shift_idx) * 4)) & 0xfU).reinterpret_as_int()
+      sb.write_char(hex_chars[nibble].to_int().unsafe_to_char())
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn to_lower_ascii(s : String) -> String {
+  let sb = StringBuilder(capacity=s.length())
+  for ch in s {
+    if ch >= 'A' && ch <= 'Z' {
+      sb.write_char((ch.to_int() + 32).unsafe_to_char())
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn join_path(a : String, b : String) -> String {
+  if a.has_suffix("/") || a.has_suffix("\\") {
+    a + b
+  } else {
+    a + "/" + b
+  }
+}
+
+///|
+async fn detect_platform() -> String {
+  if @env.get_env_var("MBT_V8_PLATFORM") is Some(override_plat) &&
+    override_plat.length() > 0 {
+    return override_plat
+  }
+  if @env.get_env_var("OS") == Some("Windows_NT") {
+    let arch = to_lower_ascii(
+      @env.get_env_var("PROCESSOR_ARCHITECTURE").unwrap_or("amd64"),
+    )
+    if arch == "amd64" || arch == "x64" || arch == "x86_64" {
+      return "win32-x64"
+    }
+    fail("Unsupported Windows architecture: \{arch}")
+  }
+  let os_res = @process.run("uname", ["-s"], stdout=Collect)
+  let arch_res = @process.run("uname", ["-m"], stdout=Collect)
+  let os_name = os_res.stdout_text().trim().to_owned()
+  let arch_name = arch_res.stdout_text().trim().to_owned()
+  match (os_name, arch_name) {
+    ("Darwin", "arm64") | ("Darwin", "aarch64") => "darwin-arm64"
+    ("Darwin", "x86_64") => "darwin-x64"
+    ("Linux", "x86_64") | ("Linux", "amd64") => "linux-x64"
+    _ => fail("Unsupported host platform: \{os_name} / \{arch_name}")
+  }
+}
+
+///|
+fn parse_gn_bool(content : String, key : String) -> Bool? {
+  let lines : Array[String] = []
+  for part in content.split("\n") {
+    lines.push(part.trim().to_owned())
+  }
+  for i in 0..<lines.length() {
+    if lines[i] == key && i + 1 < lines.length() {
+      let val_line = lines[i + 1]
+      if val_line.has_suffix("= true") {
+        return Some(true)
+      } else if val_line.has_suffix("= false") {
+        return Some(false)
+      } else {
+        return None
+      }
+    }
+  }
+  None
+}
+
+///|
+fn build_defines(
+  pointer_compression : Bool,
+  shared_cage : Bool,
+  smis_31bit : Bool,
+  sandbox : Bool,
+) -> Array[String] {
+  let defines : Array[String] = []
+  if pointer_compression {
+    defines.push("V8_COMPRESS_POINTERS")
+  }
+  if shared_cage {
+    defines.push("V8_COMPRESS_POINTERS_IN_SHARED_CAGE")
+  }
+  if smis_31bit {
+    defines.push("V8_31BIT_SMIS_ON_64BIT_ARCH")
+  }
+  if sandbox {
+    defines.push("V8_ENABLE_SANDBOX")
+  }
+  defines
+}
+
+///|
+fn render_build_meta(
+  spec : TargetSpec,
+  actual_sha256 : String,
+  use_custom_libcxx : Bool,
+  pointer_compression : Bool,
+  shared_cage : Bool,
+  smis_31bit : Bool,
+  sandbox : Bool,
+  defines : Array[String],
+) -> String {
+  let defines_json : Array[Json] = []
+  for d in defines {
+    defines_json.push(Json::string(d))
+  }
+  let obj : Map[String, Json] = {
+    "version": Json::string(v8_version),
+    "target": Json::string(spec.target),
+    "archive": Json::string(spec.filename),
+    "sha256": Json::string(actual_sha256),
+    "lib": Json::string("lib/" + spec.lib_name),
+    "use_custom_libcxx": Json::boolean(use_custom_libcxx),
+    "v8_monolithic": Json::boolean(true),
+    "v8_use_external_startup_data": Json::boolean(false),
+    "v8_enable_pointer_compression": Json::boolean(pointer_compression),
+    "v8_enable_pointer_compression_shared_cage": Json::boolean(shared_cage),
+    "v8_enable_31bit_smis_on_64bit_arch": Json::boolean(smis_31bit),
+    "v8_enable_sandbox": Json::boolean(sandbox),
+    "defines": Json::array(defines_json),
+  }
+  Json::object(obj).stringify(indent=2) + "\n"
+}
+
+///|
+async fn is_cache_valid(
+  dest_dir : String,
+  spec : TargetSpec,
+  expected_sha256 : String,
+) -> Bool {
+  let meta_path = join_path(dest_dir, "build_meta.json")
+  let lib_path = join_path(join_path(dest_dir, "lib"), spec.lib_name)
+  let hdr_path = join_path(join_path(dest_dir, "include"), "v8.h")
+  if !@fs.exists(meta_path) || !@fs.exists(lib_path) || !@fs.exists(hdr_path) {
+    return false
+  }
+  let raw = @fs.read_text(meta_path)
+  try @json.parse(raw) catch {
+    _ => false
+  } noraise {
+    {
+      "version": String(ver),
+      "target": String(t),
+      "sha256": String(sha),
+      ..
+    } => {
+      let sha_ok = expected_sha256 == "" ||
+        to_lower_ascii(sha) == to_lower_ascii(expected_sha256)
+      ver == v8_version && t == spec.target && sha_ok
+    }
+    _ => false
+  }
+}
+
+///|
+async fn normalize_extracted_dir(
+  staging_dir : String,
+  dest_dir : String,
+  spec : TargetSpec,
+) -> String? {
+  // Handle single top-level wrapper directory (e.g. v8-13.1.201.22-win32-x64/)
+  let top_entries = @fs.readdir(staging_dir)
+  let mut root = staging_dir
+  if top_entries.length() == 1 {
+    let only_path = join_path(staging_dir, top_entries[0])
+    if @fs.kind(only_path) == Directory {
+      root = only_path
+    }
+  }
+
+  let inc_dir = join_path(dest_dir, "include")
+  let lib_dir = join_path(dest_dir, "lib")
+  @fs.remove(dest_dir, recursive=true, allow_missing=true)
+  @fs.mkdir(inc_dir, recursive=true, allow_existing=true)
+  @fs.mkdir(lib_dir, recursive=true, allow_existing=true)
+
+  let mut gn_args_path : String? = None
+  let standard_inc = join_path(root, "include")
+  let standard_lib = join_path(root, "lib")
+  if @fs.exists(standard_inc) && @fs.exists(standard_lib) {
+    @fs.remove(inc_dir, recursive=true, allow_missing=true)
+    @fs.remove(lib_dir, recursive=true, allow_missing=true)
+    @fs.rename(standard_inc, inc_dir, replace=true)
+    @fs.rename(standard_lib, lib_dir, replace=true)
+    for name in @fs.readdir(root) {
+      let src = join_path(root, name)
+      if name == "build_meta.json" {
+        @fs.rename(src, join_path(dest_dir, "build_meta.json"), replace=true)
+      } else if name.has_prefix("gn-args") && name.has_suffix(".txt") {
+        let dst = join_path(dest_dir, "gn-args.txt")
+        @fs.rename(src, dst, replace=true)
+        gn_args_path = Some(dst)
+      }
+    }
+  } else {
+    // Flat layout (e.g. kuoruan/libv8): headers + lib + gn-args_*.txt at root
+    for name in @fs.readdir(root) {
+      let src = join_path(root, name)
+      if name == spec.lib_name ||
+        name == "libv8_monolith.a" ||
+        name == "v8_monolith.lib" {
+        @fs.rename(src, join_path(lib_dir, name), replace=true)
+      } else if name.has_prefix("gn-args") && name.has_suffix(".txt") {
+        let dst = join_path(dest_dir, "gn-args.txt")
+        @fs.rename(src, dst, replace=true)
+        gn_args_path = Some(dst)
+      } else if name == "build_meta.json" {
+        @fs.rename(src, join_path(dest_dir, "build_meta.json"), replace=true)
+      } else {
+        @fs.rename(src, join_path(inc_dir, name), replace=true)
+      }
+    }
+  }
+  gn_args_path
+}
+
+///|
+fn render_moon_pkg(target : String, defines : Array[String]) -> String {
+  let flag_parts : Array[String] = []
+  let (cc, stub_cc, link_flags) = match target {
+    "win32-x64" => {
+      for d in defines {
+        flag_parts.push("-D" + d)
+      }
+      flag_parts.push("-Ithird_party/v8/include")
+      (
+        "cl.exe",
+        "scripts/win/cxx.cmd",
+        "third_party/v8/lib/v8_monolith.lib winmm.lib dbghelp.lib shlwapi.lib advapi32.lib",
+      )
+    }
+    "darwin-arm64" | "darwin-x64" => {
+      flag_parts.push("-std=c++20")
+      for d in defines {
+        flag_parts.push("-D" + d)
+      }
+      flag_parts.push("-Ithird_party/v8/include")
+      let cxx = @env.get_env_var("MBT_V8_CXX").unwrap_or("clang++")
+      (cxx, cxx, "-Lthird_party/v8/lib -lv8_monolith -lc++")
+    }
+    "linux-x64" => {
+      flag_parts.push("-std=c++20")
+      for d in defines {
+        flag_parts.push("-D" + d)
+      }
+      flag_parts.push("-Ithird_party/v8/include")
+      let cxx = @env.get_env_var("MBT_V8_CXX").unwrap_or("clang++")
+      (cxx, cxx, "-Lthird_party/v8/lib -lv8_monolith -lstdc++ -lpthread -ldl -lm")
+    }
+    _ => ("clang++", "clang++", "-Lthird_party/v8/lib -lv8_monolith")
+  }
+  let stub_flags = flag_parts.join(" ")
+  let sb = StringBuilder(capacity=640)
+  sb.write_string("import {\n")
+  sb.write_string("  \"moonbitlang/core/async\",\n")
+  sb.write_string("  \"moonbitlang/core/encoding/utf8\",\n")
+  sb.write_string("  \"moonbitlang/core/string\",\n")
+  sb.write_string("  \"unmbt/ts-strip\" @ts_strip,\n")
+  sb.write_string("}\n\n")
+  sb.write_string("import {\n")
+  sb.write_string("  \"moonbitlang/core/bench\",\n")
+  sb.write_string("} for \"test\"\n\n")
+  sb.write_string("pkgtype(kind: \"library\")\n\n")
+  sb.write_string("supported_targets = \"native\"\n\n")
+  sb.write_string("options(\n")
+  sb.write_string("  \"allow-experimental-packages\": true,\n")
+  sb.write_string("  \"native-stub\": [ \"v8_shim_entry.cc\" ],\n")
+  sb.write_string("  link: {\n")
+  sb.write_string("    \"native\": {\n")
+  sb.write_string("      \"cc\": \"\{cc}\",\n")
+  sb.write_string("      \"stub-cc\": \"\{stub_cc}\",\n")
+  sb.write_string("      \"stub-cc-flags\": \"\{stub_flags}\",\n")
+  sb.write_string("      \"cc-link-flags\": \"\{link_flags}\",\n")
+  sb.write_string("    },\n")
+  sb.write_string("  },\n")
+  sb.write_string(")\n")
+  sb.to_string()
+}
+
+///|
+async fn read_defines_from_meta(meta_path : String) -> Array[String] {
+  let out : Array[String] = []
+  if !@fs.exists(meta_path) {
+    return out
+  }
+  let raw = @fs.read_text(meta_path)
+  try @json.parse(raw) catch {
+    _ => ()
+  } noraise {
+    { "defines": Array(items), .. } =>
+      for item in items {
+        if item is String(s) {
+          out.push(s)
+        }
+      }
+    _ => ()
+  }
+  out
+}
+
+///|
+enum ProxyChoice {
+  Explicit(source~ : String, url~ : String)
+  EnvNative(source~ : String)
+  Direct
+}
+
+///|
+fn normalize_proxy_url(raw : String, default_scheme? : String = "http") -> String {
+  let trimmed = raw.trim().to_owned()
+  if trimmed.contains("://") {
+    trimmed
+  } else {
+    default_scheme + "://" + trimmed
+  }
+}
+
+///|
+fn redact_proxy_for_log(proxy : String) -> String {
+  match proxy.find("://") {
+    Some(scheme_end) => {
+      let rest_start = scheme_end + 3
+      let rest = proxy[rest_start:]
+      match rest.find("@") {
+        Some(at_pos) =>
+          proxy[:rest_start].to_owned() + "***@" + rest[at_pos + 1:].to_owned()
+        None => proxy
+      }
+    }
+    None => proxy
+  }
+}
+
+///|
+fn parse_windows_proxy_server(raw : String) -> String? {
+  let trimmed = raw.trim().to_owned()
+  if trimmed.length() == 0 {
+    return None
+  }
+  if !trimmed.contains("=") {
+    return Some(normalize_proxy_url(trimmed))
+  }
+  let mut https_val : String? = None
+  let mut http_val : String? = None
+  let mut socks_val : String? = None
+  for entry in trimmed.split(";") {
+    let part = entry.trim().to_owned()
+    match part.find("=") {
+      Some(eq_pos) => {
+        let key = to_lower_ascii(part[:eq_pos].trim().to_owned())
+        let val = part[eq_pos + 1:].trim().to_owned()
+        if val.length() > 0 {
+          if key == "https" {
+            https_val = Some(normalize_proxy_url(val, default_scheme="http"))
+          } else if key == "http" {
+            http_val = Some(normalize_proxy_url(val, default_scheme="http"))
+          } else if key == "socks" || key == "socks5" {
+            socks_val = Some(normalize_proxy_url(val, default_scheme="socks5h"))
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  match https_val {
+    Some(v) => Some(v)
+    None =>
+      match http_val {
+        Some(v) => Some(v)
+        None => socks_val
+      }
+  }
+}
+
+///|
+fn parse_reg_value(output : String, reg_type : String) -> String? {
+  for line in output.split("\n") {
+    let trimmed = line.trim().to_owned()
+    match trimmed.find(reg_type) {
+      Some(pos) => {
+        let value = trimmed[pos + reg_type.length():].trim().to_owned()
+        if value.length() > 0 {
+          return Some(value)
+        }
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+async fn detect_windows_system_proxy() -> String? {
+  let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+  let enable_out = try
+    @process.run("reg.exe", ["query", key, "/v", "ProxyEnable"], stdout=Collect).stdout_text()
+  catch {
+    _ => return None
+  }
+  let enabled = match parse_reg_value(enable_out, "REG_DWORD") {
+    Some(v) => to_lower_ascii(v) == "0x1" || v == "1"
+    None => false
+  }
+  if !enabled {
+    return None
+  }
+  let server_out = try
+    @process.run("reg.exe", ["query", key, "/v", "ProxyServer"], stdout=Collect).stdout_text()
+  catch {
+    _ => return None
+  }
+  match parse_reg_value(server_out, "REG_SZ") {
+    Some(raw_server) => parse_windows_proxy_server(raw_server)
+    None => None
+  }
+}
+
+///|
+async fn detect_macos_system_proxy() -> String? {
+  let out = try
+    @process.run("scutil", ["--proxy"], stdout=Collect).stdout_text()
+  catch {
+    _ => return None
+  }
+  let kv : Map[String, String] = Map([])
+  for line in out.split("\n") {
+    let trimmed = line.trim().to_owned()
+    match trimmed.find(":") {
+      Some(pos) => {
+        let k = trimmed[:pos].trim().to_owned()
+        let v = trimmed[pos + 1:].trim().to_owned()
+        if k.length() > 0 && v.length() > 0 {
+          kv[k] = v
+        }
+      }
+      None => ()
+    }
+  }
+  if kv.get("HTTPSEnable") == Some("1") {
+    if kv.get("HTTPSProxy") is Some(host) && kv.get("HTTPSPort") is Some(port) {
+      return Some("http://" + host + ":" + port)
+    }
+  }
+  if kv.get("HTTPEnable") == Some("1") {
+    if kv.get("HTTPProxy") is Some(host) && kv.get("HTTPPort") is Some(port) {
+      return Some("http://" + host + ":" + port)
+    }
+  }
+  if kv.get("SOCKSEnable") == Some("1") {
+    if kv.get("SOCKSProxy") is Some(host) && kv.get("SOCKSPort") is Some(port) {
+      return Some("socks5h://" + host + ":" + port)
+    }
+  }
+  None
+}
+
+///|
+async fn resolve_proxy() -> ProxyChoice {
+  // Priority 1: explicit script proxy
+  if @env.get_env_var("MBT_V8_PROXY") is Some(raw) {
+    let trimmed = raw.trim().to_owned()
+    if trimmed.length() > 0 {
+      return Explicit(source="MBT_V8_PROXY", url=normalize_proxy_url(trimmed))
+    }
+  }
+
+  // Priority 2: standard proxy environment variables (curl natively honors them + NO_PROXY)
+  let std_vars : Array[String] = [
+    "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy",
+  ]
+  for name in std_vars {
+    if @env.get_env_var(name) is Some(v) && v.trim().length() > 0 {
+      return EnvNative(source=name)
+    }
+  }
+
+  // Priority 3: OS system proxy auto-detection (unless opted out)
+  if @env.get_env_var("MBT_V8_NO_SYSTEM_PROXY") == Some("1") {
+    return Direct
+  }
+  if @env.get_env_var("OS") == Some("Windows_NT") {
+    match detect_windows_system_proxy() {
+      Some(url) => return Explicit(source="Windows system proxy", url~)
+      None => return Direct
+    }
+  }
+  let os_name = try
+    @process.run("uname", ["-s"], stdout=Collect).stdout_text().trim().to_owned()
+  catch {
+    _ => ""
+  }
+  if os_name == "Darwin" {
+    match detect_macos_system_proxy() {
+      Some(url) => return Explicit(source="macOS system proxy", url~)
+      None => return Direct
+    }
+  }
+  Direct
+}
+
+///|
+fn resolve_download_url(base_url : String) -> (String, String) {
+  if @env.get_env_var("MBT_V8_URL") is Some(u) {
+    let trimmed = u.trim().to_owned()
+    if trimmed.length() > 0 {
+      return (trimmed, "MBT_V8_URL")
+    }
+  }
+  if @env.get_env_var("MBT_V8_MIRROR") is Some(m) {
+    let mut mirror = m.trim().to_owned()
+    if mirror.length() > 0 {
+      match mirror.find("{url}") {
+        Some(pos) => {
+          let prefix = mirror[:pos].to_owned()
+          let suffix = mirror[pos + 5:].to_owned()
+          return (prefix + base_url + suffix, "MBT_V8_MIRROR")
+        }
+        None => {
+          while mirror.has_suffix("/") {
+            mirror = mirror[:mirror.length() - 1].to_owned()
+          }
+          return (mirror + "/" + base_url, "MBT_V8_MIRROR")
+        }
+      }
+    }
+  }
+  (base_url, "default")
+}
+
+///|
+fn format_proxy_summary(choice : ProxyChoice) -> String {
+  match choice {
+    Explicit(source~, url~) => "\{redact_proxy_for_log(url)} (via \{source})"
+    EnvNative(source~) => "environment \{source} (native curl + NO_PROXY)"
+    Direct => "direct (no proxy)"
+  }
+}
+
+///|
+fn has_cli_flag(flag : String) -> Bool {
+  for arg in @env.args() {
+    if arg == flag {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn main {
+  let target = detect_platform()
+  let spec = match target_spec(target) {
+    Some(s) => s
+    None => fail("No prebuilt V8 manifest entry for target: \{target}")
+  }
+
+  let cache_dir = @env.get_env_var("MBT_V8_CACHE_DIR").unwrap_or(".v8-cache")
+  let dest_dir = @env.get_env_var("MBT_V8_DEST_DIR").unwrap_or("third_party/v8")
+  let force = @env.get_env_var("MBT_V8_FORCE") == Some("1") ||
+    has_cli_flag("--force")
+  let configure = has_cli_flag("--configure")
+  let dry_run = has_cli_flag("--dry-run")
+  let skip_sha = @env.get_env_var("MBT_V8_SKIP_SHA256") == Some("1")
+  let (download_url, url_source) = resolve_download_url(spec.url)
+  let expected_sha256 = match @env.get_env_var("MBT_V8_SHA256") {
+    Some(h) if h.length() > 0 => to_lower_ascii(h)
+    _ => to_lower_ascii(spec.sha256)
+  }
+
+  println("[fetch_v8] Target: \{spec.target} (V8 \{v8_version})")
+
+  if dry_run {
+    let proxy = resolve_proxy()
+    let proxy_desc = format_proxy_summary(proxy)
+    println("[fetch_v8] Dry run:")
+    println("[fetch_v8]   url:    \{download_url} (\{url_source})")
+    println("[fetch_v8]   proxy:  \{proxy_desc}")
+    println("[fetch_v8]   cache:  \{join_path(cache_dir, spec.filename)}")
+    println("[fetch_v8]   dest:   \{dest_dir}")
+    println("[fetch_v8]   sha256: \{expected_sha256}")
+    return
+  }
+
+  let meta_path = join_path(dest_dir, "build_meta.json")
+  if !force && is_cache_valid(dest_dir, spec, expected_sha256) {
+    println("[fetch_v8] Cache hit at \{dest_dir} (verified build_meta.json).")
+    if configure {
+      let defines = read_defines_from_meta(meta_path)
+      @fs.write_text("src/moon.pkg", render_moon_pkg(spec.target, defines))
+      println("[fetch_v8] Updated src/moon.pkg for \{spec.target}.")
+    }
+    return
+  }
+
+  let (archive_path, is_local_override) = match
+    @env.get_env_var("MBT_V8_LOCAL_ARCHIVE") {
+    Some(p) if p.length() > 0 => {
+      if !@fs.exists(p) {
+        fail("MBT_V8_LOCAL_ARCHIVE does not exist: \{p}")
+      }
+      (p, true)
+    }
+    _ => {
+      @fs.mkdir(cache_dir, recursive=true, allow_existing=true)
+      let cached = join_path(cache_dir, spec.filename)
+      if !@fs.exists(cached) || force {
+        let tmp_file = cached + ".part"
+        @fs.remove(tmp_file, allow_missing=true)
+        let proxy = resolve_proxy()
+        let proxy_desc = format_proxy_summary(proxy)
+        println("[fetch_v8] Proxy:  \{proxy_desc}")
+        println("[fetch_v8] Downloading \{download_url} (\{url_source}) ...")
+        let curl_args : Array[String] = ["-fSL", "--retry", "3"]
+        if proxy is Explicit(url~, ..) {
+          curl_args.push("-x")
+          curl_args.push(url)
+        }
+        curl_args.push("-o")
+        curl_args.push(tmp_file)
+        curl_args.push(download_url)
+        ignore(
+          @process.run("curl", curl_args, stdout=Inherit, stderr=Inherit),
+        )
+        @fs.rename(tmp_file, cached, replace=true)
+      } else {
+        println("[fetch_v8] Using cached archive: \{cached}")
+      }
+      (cached, false)
+    }
+  }
+
+  println("[fetch_v8] Computing SHA-256 for \{archive_path} ...")
+  let archive_bytes = @fs.read_binary(archive_path)
+  let actual_sha256 = sha256_hex(archive_bytes)
+  println("[fetch_v8] SHA-256 = \{actual_sha256}")
+
+  if !skip_sha && expected_sha256.length() > 0 {
+    if actual_sha256 != expected_sha256 {
+      if !is_local_override {
+        @fs.remove(archive_path, allow_missing=true)
+      }
+      fail(
+        "SHA-256 verification failed!\n  expected: \{expected_sha256}\n  actual:   \{actual_sha256}",
+      )
+    }
+    println("[fetch_v8] SHA-256 verified OK.")
+  } else if expected_sha256.length() == 0 {
+    println(
+      "[fetch_v8] Note: no pinned SHA-256 for \{spec.target} yet; set MBT_V8_SHA256 to enforce.",
+    )
+  }
+
+  let staging_dir = join_path(cache_dir, "staging-" + spec.target)
+  @fs.remove(staging_dir, recursive=true, allow_missing=true)
+  @fs.mkdir(staging_dir, recursive=true, allow_existing=true)
+
+  println("[fetch_v8] Extracting \{archive_path} ...")
+  ignore(@process.run("tar", ["-xf", archive_path, "-C", staging_dir]))
+
+  let gn_args_path = normalize_extracted_dir(staging_dir, dest_dir, spec)
+  @fs.remove(staging_dir, recursive=true, allow_missing=true)
+
+  let meta_path = join_path(dest_dir, "build_meta.json")
+  if !@fs.exists(meta_path) {
+    let mut use_custom_libcxx = false
+    let mut pointer_compression = false
+    let mut shared_cage = false
+    let mut smis_31bit = false
+    let mut sandbox = false
+    if gn_args_path is Some(gn_path) && @fs.exists(gn_path) {
+      let gn_text = @fs.read_text(gn_path)
+      use_custom_libcxx = parse_gn_bool(gn_text, "use_custom_libcxx").unwrap_or(
+        false,
+      )
+      pointer_compression = parse_gn_bool(
+        gn_text, "v8_enable_pointer_compression",
+      ).unwrap_or(false)
+      shared_cage = parse_gn_bool(
+        gn_text, "v8_enable_pointer_compression_shared_cage",
+      ).unwrap_or(pointer_compression)
+      smis_31bit = parse_gn_bool(
+        gn_text, "v8_enable_31bit_smis_on_64bit_arch",
+      ).unwrap_or(pointer_compression)
+      sandbox = parse_gn_bool(gn_text, "v8_enable_sandbox").unwrap_or(
+        pointer_compression,
+      )
+    }
+    let defines = build_defines(
+      pointer_compression, shared_cage, smis_31bit, sandbox,
+    )
+    let meta_json = render_build_meta(
+      spec, actual_sha256, use_custom_libcxx, pointer_compression, shared_cage,
+      smis_31bit, sandbox, defines,
+    )
+    @fs.write_text(meta_path, meta_json)
+  }
+
+  let lib_path = join_path(join_path(dest_dir, "lib"), spec.lib_name)
+  let hdr_path = join_path(join_path(dest_dir, "include"), "v8.h")
+  if !@fs.exists(lib_path) {
+    fail("Expected static library missing after extraction: \{lib_path}")
+  }
+  if !@fs.exists(hdr_path) {
+    fail("Expected V8 header missing after extraction: \{hdr_path}")
+  }
+
+  let inc_path = join_path(dest_dir, "include")
+  println("[fetch_v8] Ready: \{dest_dir}")
+  println("[fetch_v8]   include: \{inc_path}")
+  println("[fetch_v8]   lib:     \{lib_path}")
+  println("[fetch_v8]   meta:    \{meta_path}")
+  if configure {
+    let defines = read_defines_from_meta(meta_path)
+    @fs.write_text("src/moon.pkg", render_moon_pkg(spec.target, defines))
+    println("[fetch_v8] Updated src/moon.pkg for \{spec.target}.")
+  }
+}

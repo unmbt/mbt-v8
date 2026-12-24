@@ -23,7 +23,7 @@
 | :--- | :--- | :--- | :--- |
 | macOS | `arm64` (Apple Silicon) | 提供 | 已支持 |
 | Linux | `x86_64` (glibc) | 提供 | 已支持 |
-| Windows | `x86_64` (MSVC) | 提供 | 规划 / 适配中 |
+| Windows | `x86_64` (MSVC) | 提供 | 已支持（Phase 0 已验证） |
 
 > **macOS 分发提示**：本地开发期未签名的二进制默认可直接运行 V8 JIT；若发布时启用了 Hardened Runtime 代码签名，请在 entitlements 中加入 `com.apple.security.cs.allow-jit`。
 
@@ -33,18 +33,18 @@
 moon add unmbt/v8
 ```
 
-拉取匹配当前平台的预编译 V8 静态库（或由构建钩子自动执行）：
+拉取匹配当前平台的预编译 V8 静态库并自动对齐 `src/moon.pkg`（纯 MoonBit `.mbtx`，零 Node.js 依赖）：
 
 ```bash
-node scripts/fetch_v8.mjs
+moonx scripts/fetch_v8.mbtx --configure
 ```
 
-在项目 `moon.mod.json` 中指定默认编译目标为 `native`：
+> **代理与镜像支持**：内置代理优先级 `MBT_V8_PROXY` > `HTTPS_PROXY`/`ALL_PROXY`/`HTTP_PROXY` > Windows/macOS 系统代理自动探测（可设 `MBT_V8_NO_SYSTEM_PROXY=1` 关闭）；另支持 `MBT_V8_MIRROR`（GitHub Release 镜像前缀）、`MBT_V8_URL` 与 `MBT_V8_LOCAL_ARCHIVE`（离线包），所有途径均强制执行纯 MoonBit SHA-256 校验。可用 `--dry-run` 预检解析到的代理与地址。
 
-```json
-{
-  "preferred-target": "native"
-}
+在项目 `moon.mod` 中指定默认编译目标为 `native`：
+
+```moonbit
+preferred_target = "native"
 ```
 
 ## 快速上手

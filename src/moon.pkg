@@ -1,0 +1,27 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/string",
+  "unmbt/ts-strip" @ts_strip,
+}
+
+import {
+  "moonbitlang/core/bench",
+} for "test"
+
+pkgtype(kind: "library")
+
+supported_targets = "native"
+
+options(
+  "allow-experimental-packages": true,
+  "native-stub": [ "v8_shim_entry.cc" ],
+  link: {
+    "native": {
+      "cc": "cl.exe",
+      "stub-cc": "scripts/win/cxx.cmd",
+      "stub-cc-flags": "-Ithird_party/v8/include",
+      "cc-link-flags": "third_party/v8/lib/v8_monolith.lib winmm.lib dbghelp.lib shlwapi.lib advapi32.lib",
+    },
+  },
+)

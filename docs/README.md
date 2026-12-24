@@ -14,7 +14,8 @@
 6. [C ABI 底层契约](spec/c-abi-contract.md)：`v8_shim.h` / `v8_shim.cc` / `ffi.mbt` 签名规范、MoonBit `Bool`/`Bytes`/`String`/`Ref[T]` 类型映射规则、`V8ErrorOut` 异常编解码与零拷贝演进。
 7. [高层 MoonBit API 契约](spec/moonbit-api-contract.md)：`init_v8`、`Isolate`、`Context`、`V8Value`、`V8Error`、`register_fn`、`Code Cache`、`Heap Snapshot`、`ESM`、`eval_ts` 与异步微任务 `declare` 签名。
 8. [分阶段执行路线图与验收门禁](spec/roadmap-and-acceptance.md)：Phase 0 ~ Phase 4 交付切片、10,000 次乱序 GC ASan 压测规范与 Benchmark 基线。
-9. [架构决策记录（ADR）](decisions/README.md)：关键架构选型（ADR-001 ~ ADR-005）。
+9. [架构决策记录（ADR）](decisions/README.md)：关键架构选型（ADR-001 ~ ADR-006）。
+10. [Phase 4 对抗审核、架构审视与后续优化清单](reviews/phase4-adversarial-audit.md)：已修复漏洞（V1–V7）、未修复问题（U1–U10）、架构评价与优化路线。
 
 ## 目录结构
 

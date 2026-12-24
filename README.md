@@ -23,7 +23,7 @@ Target: **MoonBit `native` backend only**.
 | :--- | :--- | :--- | :--- |
 | macOS | `arm64` (Apple Silicon) | Included | Supported |
 | Linux | `x86_64` (glibc) | Included | Supported |
-| Windows | `x86_64` (MSVC) | Included | Planned / WIP |
+| Windows | `x86_64` (MSVC) | Included | Supported (Phase 0 verified) |
 
 > **macOS Distribution Note**: Unsigned local development binaries run V8 JIT directly. If you code-sign a release binary with Hardened Runtime enabled, include the `com.apple.security.cs.allow-jit` entitlement.
 
@@ -33,18 +33,18 @@ Target: **MoonBit `native` backend only**.
 moon add unmbt/v8
 ```
 
-Fetch the prebuilt V8 static library for your current platform (or let the package pre-build hook run automatically):
+Fetch the prebuilt V8 static library for your current platform and sync `src/moon.pkg` (pure MoonBit `.mbtx`, zero Node.js dependency):
 
 ```bash
-node scripts/fetch_v8.mjs
+moonx scripts/fetch_v8.mbtx --configure
 ```
 
-Ensure your project targets `native` in `moon.mod.json`:
+> **Proxy & Mirror Support**: Resolves proxies in order `MBT_V8_PROXY` > `HTTPS_PROXY`/`ALL_PROXY`/`HTTP_PROXY` > automatic Windows/macOS system proxy detection (disable with `MBT_V8_NO_SYSTEM_PROXY=1`). Also supports `MBT_V8_MIRROR`, `MBT_V8_URL`, and `MBT_V8_LOCAL_ARCHIVE`, with mandatory SHA-256 verification on every path. Pass `--dry-run` to inspect resolved proxy and URL.
 
-```json
-{
-  "preferred-target": "native"
-}
+Ensure your project targets `native` in `moon.mod`:
+
+```moonbit
+preferred_target = "native"
 ```
 
 ## Quick Start

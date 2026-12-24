@@ -8,7 +8,7 @@
 
 | 阶段 | 核心交付文件 | 覆盖需求 ID | 自动化验收门禁（必须全绿才进下一阶段） |
 | :--- | :--- | :--- | :--- |
-| **Phase 0：预编译 V8 与最小链接通路** | `moon.mod`、`src/moon.pkg`、`scripts/fetch_v8.mjs`、`scripts/build_v8_ci.yml`、最小 `csrc/v8_shim.{h,cc}`、`src/ffi.mbt`、`src/platform.mbt` | `REQ-V8-BUILD-01..02` | `node scripts/fetch_v8.mjs` 拉取并校验成功；`moon test --target native` / `moon run --target native` 成功打印当前 V8 版本号，无链接警告、无符号缺失、无崩溃 |
+| **Phase 0：预编译 V8 与最小链接通路** | `moon.mod`、`src/moon.pkg`、`scripts/fetch_v8.mbtx`、`scripts/build_v8_ci.yml`、最小 `csrc/v8_shim.{h,cc}`、`src/ffi.mbt`、`src/platform.mbt` | `REQ-V8-BUILD-01..02` | `moonx scripts/fetch_v8.mbtx --configure` 拉取并校验成功；`moon test --target native` 成功验证 V8 版本号与 ABI 探针，无链接警告、无符号缺失、无崩溃 |
 | **Phase 1：基础执行与异常映射** | `src/error.mbt`、`src/platform.mbt`、`src/isolate.mbt`、`tests/basic_test.mbt` | `REQ-V8-CORE-01..02` | 通过基础求值、语法错误、运行时抛错（精确校验 `line`/`column` 与堆栈）、多 `Isolate` 串行与交替创建/销毁、已 `dispose` 后调用报错测试 |
 | **Phase 2：双 GC 句柄、宿主回调与 ASan 压测** | `src/value.mbt`、`src/host_fn.mbt`、`tests/memory_stress_test.mbt` | `REQ-V8-MEM-01..02`, `REQ-V8-HOST-01` | 开启 **AddressSanitizer（`-fsanitize=address` + `MOONBIT_ALLOCATOR=system` + `detect_leaks=1`）** 跑 **10,000 次 `eval` + Host 回调 + 故意乱序 GC 回收压测**，实现 **0 UAF、0 内存泄漏** |
 | **Phase 3：字节码、快照、ESM 与 `ts-strip` 集成** | `src/cache.mbt`、`src/module.mbt`、`src/ts.mbt`、`tests/bytecode_ts_test.mbt` | `REQ-V8-CACHE-01..02`, `REQ-V8-ESM-01` | 脱源码 `kEagerCompile` 字节码执行通过；Heap Snapshot 冷启动通过；多文件 `.ts` ESM `import` 执行通过；`.ts` 报错堆栈行号精确指向原 `.ts` 行号 |
@@ -20,7 +20,7 @@
 
 ### Phase 0：基础设施与链接零风险验证
 
-1. 跑通 `scripts/fetch_v8.mjs` 拉取本机平台预编译 `libv8_monolith` + `include/`，验证 SHA-256 校验与幂等缓存命中；
+1. 跑通 `moonx scripts/fetch_v8.mbtx --configure` 拉取本机平台预编译 `libv8_monolith` + `include/`，验证 SHA-256 校验与幂等缓存命中；
 2. 核对 `build_meta.json` 中的 `use_custom_libcxx`、`V8_COMPRESS_POINTERS`、`V8_ENABLE_SANDBOX` 宏，并与 `src/moon.pkg` 的 `stub-cc` / `stub-cc-flags` / `cc-link-flags` 严格对齐；
 3. 编写最小 `mbt_v8_version()`，运行 `moon check --deny-warn --target native` 与 `moon test --target native`，确认打印出有效版本号字符串（如 `12.x.x`）。
 

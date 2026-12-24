@@ -9,3 +9,4 @@
 | [ADR-003](003-dual-gc-refcount-and-slot-trampoline.md) | 双 GC 严格隔离：`MbtIsolate` 原子引用计数防 UAF 与 Slot Table + `FuncRef` Trampoline 回调机制 | Accepted |
 | [ADR-004](004-utf8-mvp-to-utf16-direct-fastpath.md) | 跨 FFI 数据编解码演进：MVP 走 UTF-8 `Bytes` + `#borrow`，Phase 4 升级 UTF-16 直通与 `BackingStore` 零拷贝 | Accepted |
 | [ADR-005](005-ts-strip-integration-and-code-cache.md) | 可选集成 `unmbt/ts-strip` 支持 `.ts` / ESM 与 V8 Code Cache / Heap Snapshot 边界约定 | Accepted |
+| [ADR-006](006-mbtx-automation-and-msvc-cxx-adapter.md) | 纯 MoonBit `.mbtx` 自动化脚本替代 `.mjs` 与 Windows MSVC C++20 Stub 适配器 | Accepted |

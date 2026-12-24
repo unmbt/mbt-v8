@@ -1,0 +1,58 @@
+----
+import {
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+fn is_ar_flags(arg : String) -> Bool {
+  if arg.length() == 0 {
+    return false
+  }
+  let mut idx = 0
+  if arg.has_prefix("-") {
+    idx = 1
+  }
+  if idx >= arg.length() {
+    return false
+  }
+  for ch in arg[idx:] {
+    match ch {
+      'r' | 'c' | 's' | 'q' | 'u' | 'v' | 'D' => ()
+      _ => return false
+    }
+  }
+  true
+}
+
+///|
+/// Translate `ar` invocations from `moon` (e.g. `ar rcs <out> <objs...>` or `ar -r -c -s <out> <objs...>`)
+/// into MSVC `lib.exe /nologo /OUT:<out> <objs...>`.
+fn main {
+  let raw_args = @env.args()
+  let mut out_path = ""
+  let objs : Array[String] = []
+  let mut i = 1
+  while i < raw_args.length() {
+    let arg = raw_args[i]
+    if out_path == "" && is_ar_flags(arg) {
+      i += 1
+    } else if out_path == "" {
+      out_path = arg
+      i += 1
+    } else {
+      objs.push(arg)
+      i += 1
+    }
+  }
+  if out_path == "" {
+    fail("ar_stub: missing output archive path")
+  }
+  let lib_args : Array[String] = ["/nologo", "/OUT:" + out_path]
+  for obj in objs {
+    lib_args.push(obj)
+  }
+  let archiver = @env.get_env_var("MBT_V8_LIB").unwrap_or("lib.exe")
+  ignore(@process.run(archiver, lib_args, stdout=Inherit, stderr=Inherit))
+}

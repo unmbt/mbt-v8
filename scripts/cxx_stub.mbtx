@@ -1,0 +1,69 @@
+----
+import {
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+/// Translate GCC-style flags emitted by `moon` for non-cl `stub-cc` into MSVC `cl.exe` C++20 flags.
+/// This works around `moon` unconditionally passing `/std:c11` when `stub-cc` is `cl.exe`,
+/// which MSVC rejects with D8016 when paired with `/std:c++20`.
+fn main {
+  let raw_args = @env.args()
+  let cl_args : Array[String] = [
+    "/nologo", "/bigobj", "/MT", "/EHsc", "/std:c++20", "/Zc:__cplusplus",
+  ]
+  if @env.get_env_var("MBT_V8_ASAN") == Some("1") {
+    cl_args.push("/fsanitize=address")
+    cl_args.push("/Z7")
+    cl_args.push("/D_DISABLE_STRING_ANNOTATION")
+    cl_args.push("/D_DISABLE_VECTOR_ANNOTATION")
+  }
+  let mut i = 1
+  while i < raw_args.length() {
+    let arg = raw_args[i]
+    if arg == "-o" && i + 1 < raw_args.length() {
+      cl_args.push("/Fo" + raw_args[i + 1])
+      i += 2
+    } else if arg.has_prefix("-o") && arg.length() > 2 {
+      cl_args.push("/Fo" + arg[2:].to_owned())
+      i += 1
+    } else if arg == "-c" {
+      cl_args.push("/c")
+      i += 1
+    } else if arg == "-g" {
+      cl_args.push("/Z7")
+      i += 1
+    } else if arg == "-O2" || arg == "-O3" {
+      cl_args.push("/O2")
+      i += 1
+    } else if arg == "-O0" {
+      cl_args.push("/Od")
+      i += 1
+    } else if arg.has_prefix("-I") {
+      cl_args.push("/I" + arg[2:].to_owned())
+      i += 1
+    } else if arg.has_prefix("-D") {
+      cl_args.push("/D" + arg[2:].to_owned())
+      i += 1
+    } else if arg == "-fwrapv" ||
+      arg == "-fno-strict-aliasing" ||
+      arg == "-ffp-contract=off" ||
+      arg == "-std=c++20" ||
+      arg == "/std:c++20" ||
+      arg == "/std:c11" ||
+      arg == "/EHsc" ||
+      arg == "/MT" ||
+      arg == "/nologo" ||
+      arg == "/bigobj" {
+      i += 1
+    } else {
+      cl_args.push(arg)
+      i += 1
+    }
+  }
+
+  let compiler = @env.get_env_var("MBT_V8_CL").unwrap_or("cl.exe")
+  ignore(@process.run(compiler, cl_args, stdout=Inherit, stderr=Inherit))
+}

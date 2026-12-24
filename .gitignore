@@ -1,0 +1,16 @@
+# MoonBit build artifacts
+_build/
+_build-*/
+.mooncakes/
+.repos/
+target/
+
+# Downloaded prebuilt V8 static library & headers (managed by scripts/fetch_v8.mbtx)
+third_party/v8/
+.v8-cache/
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

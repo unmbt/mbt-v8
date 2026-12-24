@@ -63,4 +63,4 @@ REQ-V8-* ──▶ spec/ (C ABI + MoonBit API) ──▶ v8_shim.h / v8_shim.cc 
 2. **严禁破坏 FFI 红线**：禁止暴露裸 `v8::Local`、禁止省略 `HandleScope`/`TryCatch`、禁止忽略 `#borrow`/`#owned` 标注、禁止未过 ASan 跳过 Phase 2。
 3. **三处同步即编即测**：改动 C ABI 必须同时更新 `v8_shim.h`、`v8_shim.cc`、`src/ffi.mbt` 并立刻执行 `moon test --target native`。
 4. **先攻克 Phase 0 链路**：在 `v8_version()` 跑通并验证 C++ 标准库与指针压缩宏 100% 匹配之前，禁止提前堆砌高层业务代码。
-5. **禁止本地从源码编译 V8**：依赖预编译 `libv8_monolith` 拉取脚本（`scripts/fetch_v8.mjs`），不得要求开发者或 CI 在本地临时执行 `depot_tools` / `gn` / `ninja` 全量构建 V8。
+5. **禁止本地从源码编译 V8**：依赖预编译 `libv8_monolith` 拉取脚本（`moonx scripts/fetch_v8.mbtx`），不得要求开发者或 CI 在本地临时执行 `depot_tools` / `gn` / `ninja` 全量构建 V8。
