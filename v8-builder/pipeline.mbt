@@ -471,6 +471,27 @@ async fn merge_rust_rlibs_into_monolith(
     @fs.remove(merge_root, recursive=true, allow_missing=true)
     fail("Found \{rlibs.length()} .rlib archives but extracted 0 object files")
   }
+  if target.is_windows {
+    let compat_cc = join_path(merge_root, "mbt_win_rust_compat.cc")
+    let compat_obj = join_path(merge_root, "mbt_win_rust_compat.obj")
+    @fs.write_text(compat_cc, render_win_rust_compat_cpp())
+    println(
+      "[v8-builder] Compiling Windows Rust/MSVC compat object (ProcessPrng + f16 builtins) ...",
+    )
+    run_checked("cl.exe", [
+      "/nologo",
+      "/c",
+      "/std:c++20",
+      "/Zc:__cplusplus",
+      "/O2",
+      "/MT",
+      "/EHsc",
+      "/GR-",
+      to_win_path(compat_cc),
+      "/Fo" + to_win_path(compat_obj),
+    ])
+    obj_paths.push("\"" + compat_obj + "\"")
+  }
   let rsp_path = join_path(merge_root, "rlib_objs.rsp")
   @fs.write_text(rsp_path, obj_paths.join("\n") + "\n")
   println(
@@ -635,7 +656,6 @@ pub async fn step_smoke(
     cl_args.push("shlwapi.lib")
     cl_args.push("advapi32.lib")
     cl_args.push("bcrypt.lib")
-    cl_args.push("bcryptprimitives.lib")
     cl_args.push("synchronization.lib")
     cl_args.push("userenv.lib")
     cl_args.push("ntdll.lib")
@@ -652,6 +672,8 @@ pub async fn step_smoke(
     cxx_args.push(cpp_path)
     cxx_args.push(lib_path)
     if target.gn_os == "mac" {
+      cxx_args.push("-framework")
+      cxx_args.push("CoreFoundation")
       cxx_args.push("-lc++")
     } else {
       cxx_args.push("-lstdc++")

@@ -220,6 +220,15 @@ test "rlib filtering excludes host tools, test crates, and rmeta files" {
 }
 
 ///|
+test "render_win_rust_compat_cpp provides ProcessPrng and f16 builtins" {
+  let cpp = @v8_builder.render_win_rust_compat_cpp()
+  assert_true(cpp.contains("__imp_ProcessPrng"))
+  assert_true(cpp.contains("BCryptGenRandom"))
+  assert_true(cpp.contains("__extendhfsf2"))
+  assert_true(cpp.contains("__truncsfhf2"))
+}
+
+///|
 test "render_gclient_spec targets upstream v8.git" {
   let spec = @v8_builder.render_gclient_spec()
   assert_true(spec.contains("\"name\": \"v8\""))

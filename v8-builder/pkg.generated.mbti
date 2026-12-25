@@ -46,6 +46,8 @@ pub fn render_gn_args(Target) -> String
 
 pub fn render_smoke_cpp() -> String
 
+pub fn render_win_rust_compat_cpp() -> String
+
 pub fn resolve_flags_from_gn_list(String) -> ResolvedFlags
 
 pub fn resolve_target(String) -> Target?

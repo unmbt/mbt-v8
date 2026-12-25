@@ -361,3 +361,115 @@ pub fn render_smoke_cpp() -> String {
   sb.write_string("}\n")
   sb.to_string()
 }
+
+///|
+/// Render a tiny Windows-only C++20 compatibility object folded into
+/// `v8_monolith.lib` alongside Rust `.rlib` objects so downstream plain MSVC
+/// embedders resolve Rust std's `ProcessPrng` (raw-dylib in bcryptprimitives.dll)
+/// and LLVM compiler-rt f16 helpers (`__extendhfsf2` / `__truncsfhf2`) with zero
+/// extra LLVM runtime or undocumented DLL import libs.
+pub fn render_win_rust_compat_cpp() -> String {
+  let sb = StringBuilder(capacity=2048)
+  sb.write_string("#include <windows.h>\n")
+  sb.write_string("#include <bcrypt.h>\n")
+  sb.write_string("#include <cstdint>\n")
+  sb.write_string("#include <cstring>\n\n")
+  sb.write_string("extern \"C\" {\n\n")
+  sb.write_string(
+    "static BOOL WINAPI mbt_process_prng_impl(PBYTE data, SIZE_T len) {\n",
+  )
+  sb.write_string("  while (len > 0) {\n")
+  sb.write_string(
+    "    ULONG chunk = len > 0x7fffffffULL ? 0x7fffffffUL : static_cast<ULONG>(len);\n",
+  )
+  sb.write_string(
+    "    if (BCryptGenRandom(nullptr, data, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {\n",
+  )
+  sb.write_string("      return FALSE;\n")
+  sb.write_string("    }\n")
+  sb.write_string("    data += chunk;\n")
+  sb.write_string("    len -= chunk;\n")
+  sb.write_string("  }\n")
+  sb.write_string("  return TRUE;\n")
+  sb.write_string("}\n\n")
+  sb.write_string("using ProcessPrngFn = BOOL(WINAPI*)(PBYTE, SIZE_T);\n")
+  sb.write_string(
+    "ProcessPrngFn __imp_ProcessPrng = &mbt_process_prng_impl;\n\n",
+  )
+  sb.write_string("float __extendhfsf2(uint16_t h) {\n")
+  sb.write_string(
+    "  uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;\n",
+  )
+  sb.write_string("  uint32_t exp = (h >> 10) & 0x1fu;\n")
+  sb.write_string("  uint32_t mant = h & 0x03ffu;\n")
+  sb.write_string("  uint32_t bits;\n")
+  sb.write_string("  if (exp == 0) {\n")
+  sb.write_string("    if (mant == 0) {\n")
+  sb.write_string("      bits = sign;\n")
+  sb.write_string("    } else {\n")
+  sb.write_string("      exp = 1;\n")
+  sb.write_string("      while ((mant & 0x0400u) == 0) {\n")
+  sb.write_string("        mant <<= 1;\n")
+  sb.write_string("        exp -= 1;\n")
+  sb.write_string("      }\n")
+  sb.write_string("      mant &= 0x03ffu;\n")
+  sb.write_string(
+    "      bits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);\n",
+  )
+  sb.write_string("    }\n")
+  sb.write_string("  } else if (exp == 31) {\n")
+  sb.write_string("    bits = sign | 0x7f800000u | (mant << 13);\n")
+  sb.write_string("    if (mant != 0) bits |= 0x00400000u;\n")
+  sb.write_string("  } else {\n")
+  sb.write_string(
+    "    bits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);\n",
+  )
+  sb.write_string("  }\n")
+  sb.write_string("  float out;\n")
+  sb.write_string("  std::memcpy(&out, &bits, sizeof(out));\n")
+  sb.write_string("  return out;\n")
+  sb.write_string("}\n\n")
+  sb.write_string("uint16_t __truncsfhf2(float f) {\n")
+  sb.write_string("  uint32_t bits;\n")
+  sb.write_string("  std::memcpy(&bits, &f, sizeof(bits));\n")
+  sb.write_string(
+    "  uint16_t sign = static_cast<uint16_t>((bits >> 16) & 0x8000u);\n",
+  )
+  sb.write_string(
+    "  int32_t exp = static_cast<int32_t>((bits >> 23) & 0xffu) - 127 + 15;\n",
+  )
+  sb.write_string("  uint32_t mant = bits & 0x007fffffu;\n")
+  sb.write_string("  if (((bits >> 23) & 0xffu) == 0xffu) {\n")
+  sb.write_string("    if (mant != 0) {\n")
+  sb.write_string(
+    "      return static_cast<uint16_t>(sign | 0x7e00u | (mant >> 13));\n",
+  )
+  sb.write_string("    }\n")
+  sb.write_string("    return static_cast<uint16_t>(sign | 0x7c00u);\n")
+  sb.write_string("  }\n")
+  sb.write_string("  if (exp >= 31) {\n")
+  sb.write_string("    return static_cast<uint16_t>(sign | 0x7c00u);\n")
+  sb.write_string("  }\n")
+  sb.write_string("  if (exp <= 0) {\n")
+  sb.write_string("    if (exp < -10) return sign;\n")
+  sb.write_string("    mant |= 0x00800000u;\n")
+  sb.write_string("    uint32_t shift = static_cast<uint32_t>(14 - exp);\n")
+  sb.write_string("    uint32_t half = 1u << (shift - 1);\n")
+  sb.write_string("    uint32_t rem = mant & ((1u << shift) - 1);\n")
+  sb.write_string("    uint32_t res = mant >> shift;\n")
+  sb.write_string(
+    "    if (rem > half || (rem == half && (res & 1u) != 0)) res += 1;\n",
+  )
+  sb.write_string("    return static_cast<uint16_t>(sign | res);\n")
+  sb.write_string("  }\n")
+  sb.write_string("  uint32_t round_bit = mant & 0x00001000u;\n")
+  sb.write_string("  uint32_t sticky = mant & 0x00000fffu;\n")
+  sb.write_string(
+    "  uint32_t res = (static_cast<uint32_t>(exp) << 10) | (mant >> 13);\n",
+  )
+  sb.write_string("  if (round_bit && (sticky || (res & 1u))) res += 1;\n")
+  sb.write_string("  return static_cast<uint16_t>(sign | res);\n")
+  sb.write_string("}\n\n")
+  sb.write_string("}  // extern \"C\"\n")
+  sb.to_string()
+}

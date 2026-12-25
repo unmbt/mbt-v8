@@ -78,10 +78,10 @@ moon run --target native v8-builder/cmd/main -- smoke   --target win32-x64 --sta
 
 由于 Chromium GN 的 `complete_static_lib = true` 不会自动将 Rust `.rlib`（`temporal_capi`、`temporal_rs`、`icu_*` 及 Rust `core`/`alloc`/`std`）打包进 `libv8_monolith`，`package` 阶段会自动使用 Chromium 自带的 `llvm-ar`：
 1. 递归收集 `out/release/obj` 与 `out/release/local_rustc_sysroot` 下的全部目标 `.rlib`（跳过 host build tools 与 `libtest`/`libproc_macro`）；
-2. 解包其中的 `.o`/`.obj`（过滤 `lib.rmeta`），按全局唯一前缀重命名后经 `@rlib_objs.rsp` 合入 `libv8_monolith.{a,lib}`，使最终静态库保持**单文件自包含、下游零 Rust 工具链依赖**。
+2. 解包其中的 `.o`/`.obj`（过滤 `lib.rmeta`），按全局唯一前缀重命名后经 `@rlib_objs.rsp` 合入 `libv8_monolith.{a,lib}`（Windows 同步编入极简 `mbt_win_rust_compat.obj`，桥接 Rust `std` 的 `__imp_ProcessPrng` → `BCryptGenRandom` 以及 LLVM `f16` 辅助函数 `__extendhfsf2` / `__truncsfhf2`），使最终静态库保持**单文件自包含、纯 MSVC / 系统编译器直连、下游零 Rust 工具链依赖**。
 
 打包完成后，CI 会调用 `smoke` 子命令，用**宿主机系统 C++20 编译器**（`clang++` / `cl.exe`）直接链接刚编出的 `libv8_monolith` 并运行一段独立 C++20 探针程序，一次性验证：
-1. `use_custom_libcxx = false` 与系统标准库零链接冲突（Linux 链接 `-latomic`，Windows 使用 `/Zc:__cplusplus /MT` 并链接 `bcrypt.lib userenv.lib ntdll.lib ws2_32.lib`）；
+1. `use_custom_libcxx = false` 与系统标准库零链接冲突（Linux 链接 `-latomic`，macOS 链接 `-framework CoreFoundation`，Windows 使用 `/Zc:__cplusplus /MT` 并链接 `bcrypt.lib synchronization.lib userenv.lib ntdll.lib ws2_32.lib`）；
 2. `build_meta.json` 导出的指针压缩宏与二进制 ABI 严格一致；
 3. `v8::V8::InitializeICU()` 在**无外部 `icudtl.dat`** 下成功初始化，`Intl.DateTimeFormat` 正常输出；
 4. `Temporal.PlainDate.from('2026-12-25').add({ days: 1 })` 正常返回 `'2026-12-26'`；
