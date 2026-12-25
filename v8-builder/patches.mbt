@@ -131,6 +131,136 @@ pub fn patch_win_sdk_version_content(
 }
 
 ///|
+/// Map a Windows SDK version (e.g. `"10.0.26100.0"`) to the highest `NTDDI_*`
+/// constant defined in that SDK's `sdkddkver.h`.
+pub fn ntddi_for_win_sdk(sdk : String) -> String {
+  match parse_sdk_tuple(sdk.trim().to_owned()) {
+    Some(parts) => {
+      let build = parts[2]
+      if build >= 28000 {
+        "NTDDI_WIN11_BR"
+      } else if build >= 26100 {
+        "NTDDI_WIN11_GE"
+      } else if build >= 22621 {
+        "NTDDI_WIN11_NI"
+      } else if build >= 22000 {
+        "NTDDI_WIN11_CO"
+      } else {
+        "NTDDI_WIN10_FE"
+      }
+    }
+    None => "NTDDI_WIN11_GE"
+  }
+}
+
+///|
+/// Pure transform for `build/config/win/BUILD.gn`:
+/// Chromium V8 15.9 sets `"NTDDI_VERSION=NTDDI_WIN11_BR"` (SDK 10.0.28000.0).
+/// On runners with SDK 10.0.26100.0, `NTDDI_WIN11_BR` is undefined, evaluating
+/// to `0` and breaking `minwinbase.h` / `fileapi.h` (`FILE_INFO_BY_HANDLE_CLASS`).
+pub fn patch_win_ntddi_version_content(
+  content : String,
+  target_ntddi : String,
+) -> (String, PatchStatus, String) {
+  let desired = "\"NTDDI_VERSION=\{target_ntddi}\""
+  let lines : Array[String] = []
+  let mut found = false
+  let mut changed = false
+  let mut previous = ""
+  for raw_line in content.split("\n") {
+    let line_str = raw_line.to_owned()
+    let has_cr = line_str.has_suffix("\r")
+    let clean = if has_cr {
+      line_str[:line_str.length() - 1].to_owned()
+    } else {
+      line_str
+    }
+    match clean.find("\"NTDDI_VERSION=") {
+      Some(start) => {
+        let rest = clean[start + 1:]
+        match rest.find("\"") {
+          Some(end_rel) => {
+            found = true
+            let token_end = start + 1 + end_rel + 1
+            let existing = clean[start:token_end].to_owned()
+            if existing == desired {
+              lines.push(line_str)
+            } else {
+              previous = existing
+              changed = true
+              let updated = clean[:start].to_owned() +
+                desired +
+                clean[token_end:].to_owned()
+              lines.push(if has_cr { updated + "\r" } else { updated })
+            }
+          }
+          None => lines.push(line_str)
+        }
+      }
+      None => lines.push(line_str)
+    }
+  }
+  if !found {
+    (content, NotApplicable, "No NTDDI_VERSION define found")
+  } else if !changed {
+    (content, AlreadyApplied, "Already aligned to \{desired}")
+  } else {
+    (lines.join("\n"), Applied, "Replaced \{previous} -> \{desired}")
+  }
+}
+
+///|
+/// Pure transform for `build/config/compiler/BUILD.gn`:
+/// Chromium V8 15.9 passes `-Wa,--crel,--allow-experimental-crel` on Linux
+/// when `use_lld` is true, emitting experimental ELF CREL sections that system
+/// GNU `ld` (binutils 2.42 on Ubuntu 24.04) rejects with
+/// `unknown architecture of input file ... is incompatible with i386:x86-64 output`.
+/// Commenting out the CREL flag keeps standard ELF RELA object files inside
+/// `libv8_monolith.a` while preserving Chromium's internal lld build.
+pub fn patch_linux_no_crel_content(
+  content : String,
+) -> (String, PatchStatus, String) {
+  let marker = "# [v8-builder] disabled CREL for GNU ld compatibility: "
+  let lines : Array[String] = []
+  let mut found = false
+  let mut changed = false
+  for raw_line in content.split("\n") {
+    let line_str = raw_line.to_owned()
+    let has_cr = line_str.has_suffix("\r")
+    let clean = if has_cr {
+      line_str[:line_str.length() - 1].to_owned()
+    } else {
+      line_str
+    }
+    let trimmed = clean.trim().to_owned()
+    if trimmed.contains("--allow-experimental-crel") ||
+      trimmed.contains("-Wa,--crel") {
+      found = true
+      if trimmed.has_prefix("#") {
+        lines.push(line_str)
+      } else {
+        changed = true
+        let updated = marker + trimmed
+        lines.push(if has_cr { updated + "\r" } else { updated })
+      }
+    } else {
+      lines.push(line_str)
+    }
+  }
+  if !found {
+    (content, NotApplicable, "No CREL assembler flag found")
+  } else if !changed {
+    (content, AlreadyApplied, "CREL flag already disabled")
+  } else {
+    (
+      lines.join("\n"),
+      Applied,
+      "Commented out -Wa,--crel,--allow-experimental-crel for standard ELF RELA output",
+    )
+  }
+}
+
+///|
 /// Apply all idempotent cross-platform patches to a V8 checkout at `v8_dir`.
 pub async fn apply_v8_patches(
   v8_dir : String,
@@ -138,21 +268,29 @@ pub async fn apply_v8_patches(
 ) -> Array[PatchOutcome] {
   let outcomes : Array[PatchOutcome] = []
 
-  // Patch 1: Windows SDK version alignment in build/toolchain/win/setup_toolchain.py
+  // Patch 1 & 2: Windows SDK version & NTDDI_VERSION alignment
   let win_toolchain_rel = "build/toolchain/win/setup_toolchain.py"
+  let win_build_gn_rel = "build/config/win/BUILD.gn"
   if config.target.is_windows {
     let resolved_sdk = match config.win_sdk_version {
       Some(v) if v.length() > 0 => Some(v)
       _ => detect_installed_win_sdk()
     }
     match resolved_sdk {
-      None =>
+      None => {
         outcomes.push({
           name: "win-sdk-version",
           file: win_toolchain_rel,
           status: NotApplicable,
           detail: "No local Windows Kits/10/Include SDK detected; keeping upstream default",
         })
+        outcomes.push({
+          name: "win-ntddi-version",
+          file: win_build_gn_rel,
+          status: NotApplicable,
+          detail: "No local Windows Kits/10/Include SDK detected; keeping upstream default",
+        })
+      }
       Some(sdk) => {
         let full_path = join_path(v8_dir, win_toolchain_rel)
         if !@fs.exists(full_path) {
@@ -177,6 +315,31 @@ pub async fn apply_v8_patches(
             detail,
           })
         }
+
+        let gn_path = join_path(v8_dir, win_build_gn_rel)
+        let target_ntddi = ntddi_for_win_sdk(sdk)
+        if !@fs.exists(gn_path) {
+          outcomes.push({
+            name: "win-ntddi-version",
+            file: win_build_gn_rel,
+            status: MissingTarget,
+            detail: "File not found at \{gn_path}",
+          })
+        } else {
+          let before = @fs.read_text(gn_path)
+          let (after, status, detail) = patch_win_ntddi_version_content(
+            before, target_ntddi,
+          )
+          if status == Applied && !config.dry_run {
+            @fs.write_text(gn_path, after)
+          }
+          outcomes.push({
+            name: "win-ntddi-version",
+            file: win_build_gn_rel,
+            status,
+            detail,
+          })
+        }
       }
     }
   } else {
@@ -185,6 +348,45 @@ pub async fn apply_v8_patches(
       file: win_toolchain_rel,
       status: NotApplicable,
       detail: "Skipped on non-Windows target \{config.target.id}",
+    })
+    outcomes.push({
+      name: "win-ntddi-version",
+      file: win_build_gn_rel,
+      status: NotApplicable,
+      detail: "Skipped on non-Windows target \{config.target.id}",
+    })
+  }
+
+  // Patch 3: Disable experimental ELF CREL on Linux so GNU ld can link libv8_monolith.a
+  let compiler_gn_rel = "build/config/compiler/BUILD.gn"
+  if config.target.gn_os == "linux" {
+    let compiler_gn_path = join_path(v8_dir, compiler_gn_rel)
+    if !@fs.exists(compiler_gn_path) {
+      outcomes.push({
+        name: "linux-no-crel",
+        file: compiler_gn_rel,
+        status: MissingTarget,
+        detail: "File not found at \{compiler_gn_path}",
+      })
+    } else {
+      let before = @fs.read_text(compiler_gn_path)
+      let (after, status, detail) = patch_linux_no_crel_content(before)
+      if status == Applied && !config.dry_run {
+        @fs.write_text(compiler_gn_path, after)
+      }
+      outcomes.push({
+        name: "linux-no-crel",
+        file: compiler_gn_rel,
+        status,
+        detail,
+      })
+    }
+  } else {
+    outcomes.push({
+      name: "linux-no-crel",
+      file: compiler_gn_rel,
+      status: NotApplicable,
+      detail: "Skipped on non-Linux target \{config.target.id}",
     })
   }
 

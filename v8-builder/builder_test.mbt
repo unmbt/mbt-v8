@@ -157,6 +157,48 @@ test "render_smoke_cpp probes Intl, Temporal, and WebAssembly" {
 }
 
 ///|
+test "ntddi_for_win_sdk and patch_win_ntddi_version_content are idempotent" {
+  assert_eq(@v8_builder.ntddi_for_win_sdk("10.0.28000.0"), "NTDDI_WIN11_BR")
+  assert_eq(@v8_builder.ntddi_for_win_sdk("10.0.26100.0"), "NTDDI_WIN11_GE")
+  assert_eq(@v8_builder.ntddi_for_win_sdk("10.0.22621.0"), "NTDDI_WIN11_NI")
+
+  let sample =
+    #|config("winver") {
+    #|  defines = [
+    #|    "NTDDI_VERSION=NTDDI_WIN11_BR",
+    #|    "_WIN32_WINNT=0x0A00",
+    #|  ]
+    #|}
+  let (patched, st1, _) = @v8_builder.patch_win_ntddi_version_content(
+    sample, "NTDDI_WIN11_GE",
+  )
+  assert_eq(st1, @v8_builder.Applied)
+  assert_true(patched.contains("\"NTDDI_VERSION=NTDDI_WIN11_GE\","))
+  assert_false(patched.contains("NTDDI_WIN11_BR"))
+
+  let (patched2, st2, _) = @v8_builder.patch_win_ntddi_version_content(
+    patched, "NTDDI_WIN11_GE",
+  )
+  assert_eq(st2, @v8_builder.AlreadyApplied)
+  assert_eq(patched2, patched)
+}
+
+///|
+test "patch_linux_no_crel_content disables CREL idempotently" {
+  let sample =
+    #|if (is_linux && use_lld && current_cpu != "arm") {
+    #|  cflags += [ "-Wa,--crel,--allow-experimental-crel" ]
+    #|}
+  let (patched, st1, _) = @v8_builder.patch_linux_no_crel_content(sample)
+  assert_eq(st1, @v8_builder.Applied)
+  assert_true(patched.contains("# [v8-builder] disabled CREL"))
+
+  let (patched2, st2, _) = @v8_builder.patch_linux_no_crel_content(patched)
+  assert_eq(st2, @v8_builder.AlreadyApplied)
+  assert_eq(patched2, patched)
+}
+
+///|
 test "render_gclient_spec targets upstream v8.git" {
   let spec = @v8_builder.render_gclient_spec()
   assert_true(spec.contains("\"name\": \"v8\""))

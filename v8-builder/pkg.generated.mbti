@@ -20,7 +20,13 @@ pub async fn detect_installed_win_sdk() -> String?
 
 pub fn join_path(String, String) -> String
 
+pub fn ntddi_for_win_sdk(String) -> String
+
 pub fn parse_gn_list_bool(String, String) -> Bool?
+
+pub fn patch_linux_no_crel_content(String) -> (String, PatchStatus, String)
+
+pub fn patch_win_ntddi_version_content(String, String) -> (String, PatchStatus, String)
 
 pub fn patch_win_sdk_version_content(String, String) -> (String, PatchStatus, String)
 

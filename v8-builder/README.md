@@ -67,6 +67,10 @@ moon run --target native v8-builder/cmd/main -- smoke   --target win32-x64 --sta
 
 1. **`win-sdk-version`**（`build/toolchain/win/setup_toolchain.py`）：  
    V8 15.3+ 上游硬编码了 `SDK_VERSION = '10.0.28000.0'`，而 GitHub Actions Windows runner 及多数本地机器实际安装的是 `10.0.26100.0` 或 `10.0.22621.0`。补丁会自动扫描 `Windows Kits/10/Include` 下已安装的最高 SDK 版本并幂等替换。
+2. **`win-ntddi-version`**（`build/config/win/BUILD.gn`）：  
+   V8 15.9 上游默认定义 `"NTDDI_VERSION=NTDDI_WIN11_BR"`（对应 SDK `10.0.28000.0`），在 `10.0.26100.0` SDK 中该宏未定义会导致 `fileapi.h` 编译失败。补丁按实际 SDK 版本幂等映射为 `NTDDI_WIN11_GE` / `NTDDI_WIN11_NI`。
+3. **`linux-no-crel`**（`build/config/compiler/BUILD.gn`）：  
+   Chromium 159 在 Linux `use_lld` 下默认开启 `-Wa,--crel,--allow-experimental-crel`，使 `.o` 文件使用实验性 ELF CREL 重定位格式，导致 Ubuntu 24.04 等发行版默认 GNU `ld` 报 `unknown architecture of input file`。补丁注释该参数，保证产出标准 ELF RELA 静态库。
 
 > 在 CI 调试过程中如发现新的平台编译问题，直接将对应修复沉淀到 `patches.mbt` 并补充单元测试，保证每次重试完全可复现。
 

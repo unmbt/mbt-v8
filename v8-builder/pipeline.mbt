@@ -461,7 +461,7 @@ pub async fn step_smoke(
 
   if target.is_windows {
     let cl_args : Array[String] = [
-      "/nologo", "/std:c++20", "/EHsc", "/MD", "/I", inc_dir,
+      "/nologo", "/std:c++20", "/EHsc", "/MT", "/I", inc_dir,
     ]
     for d in defines {
       cl_args.push("/D" + d)
@@ -478,7 +478,9 @@ pub async fn step_smoke(
     run_checked("cl.exe", cl_args, dry_run~)
   } else {
     let cxx = @env.get_env_var("CXX").unwrap_or("clang++")
-    let cxx_args : Array[String] = ["-std=c++20", "-O2", "-I", inc_dir]
+    let cxx_args : Array[String] = [
+      "-std=c++20", "-fno-rtti", "-O2", "-I", inc_dir,
+    ]
     for d in defines {
       cxx_args.push("-D" + d)
     }

@@ -422,6 +422,7 @@ fn platform_link_config(
     }
     "darwin-arm64" | "darwin-x64" => {
       flag_parts.push("-std=c++20")
+      flag_parts.push("-fno-rtti")
       for d in defines {
         flag_parts.push("-D" + d)
       }
@@ -432,6 +433,7 @@ fn platform_link_config(
     }
     "linux-x64" => {
       flag_parts.push("-std=c++20")
+      flag_parts.push("-fno-rtti")
       for d in defines {
         flag_parts.push("-D" + d)
       }
