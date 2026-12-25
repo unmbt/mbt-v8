@@ -81,6 +81,14 @@ jobs:
     env:
       V8_VERSION: ${{ needs.resolve-version.outputs.v8_version }}
     steps:
+      - name: Configure git before checkout (prevent CRLF on Windows)
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.filemode false
+          git config --global core.fscache true
+          git config --global core.longpaths true
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -104,14 +112,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang lld pkg-config libglib2.0-dev python3 git curl xz-utils
-
-      - name: Configure git for Chromium checkout
-        shell: bash
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.filemode false
-          git config --global core.fscache true
-          git config --global core.longpaths true
 
       - name: Install MoonBit toolchain (Unix)
         if: runner.os != 'Windows'
@@ -168,6 +168,7 @@ jobs:
         run: |
           rm -rf "${{ steps.paths.outputs.depot_tools }}"
           git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "${{ steps.paths.outputs.depot_tools }}"
+          echo "${{ steps.paths.outputs.depot_tools }}" >> "$GITHUB_PATH"
 
       - name: Fetch, patch, generate GN, compile, and package V8 monolith
         shell: bash

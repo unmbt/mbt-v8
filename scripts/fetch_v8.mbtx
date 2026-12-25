@@ -372,7 +372,15 @@ async fn normalize_extracted_dir(
       }
     }
   } else {
-    // Flat layout (e.g. kuoruan/libv8): headers + lib + gn-args_*.txt at root
+    // Mixed/flat layout (e.g. kuoruan/libv8):
+    // - Windows 7z: flat headers + v8_monolith.lib + gn-args_*.txt at root
+    // - Linux/macOS tar.xz: include/ subdir + libv8_monolith.a + gn-args_*.txt at root
+    let has_inc_dir = @fs.exists(standard_inc) &&
+      @fs.kind(standard_inc) == Directory
+    if has_inc_dir {
+      @fs.remove(inc_dir, recursive=true, allow_missing=true)
+      @fs.rename(standard_inc, inc_dir, replace=true)
+    }
     for name in @fs.readdir(root) {
       let src = join_path(root, name)
       if name == spec.lib_name ||
@@ -385,7 +393,7 @@ async fn normalize_extracted_dir(
         gn_args_path = Some(dst)
       } else if name == "build_meta.json" {
         @fs.rename(src, join_path(dest_dir, "build_meta.json"), replace=true)
-      } else {
+      } else if !has_inc_dir {
         @fs.rename(src, join_path(inc_dir, name), replace=true)
       }
     }
@@ -957,16 +965,31 @@ fn main {
   @fs.mkdir(staging_dir, recursive=true, allow_existing=true)
 
   println("[fetch_v8] Extracting \{archive_path} ...")
-  // H7 fix: On Windows (including Git Bash in CI), explicitly use Windows' built-in
-  // libarchive bsdtar which supports .7z archives instead of Git Bash's GNU tar.
-  let tar_cmd = if @env.get_env_var("OS") == Some("Windows_NT") {
-    "C:\\Windows\\System32\\tar.exe"
+  let is_win = @env.get_env_var("OS") == Some("Windows_NT")
+  let extract_res = if is_win && archive_path.has_suffix(".7z") {
+    let seven_zip = if @fs.exists("C:\\Program Files\\7-Zip\\7z.exe") {
+      "C:\\Program Files\\7-Zip\\7z.exe"
+    } else {
+      "7z"
+    }
+    try
+      @process.run(seven_zip, ["x", "-y", "-o" + staging_dir, archive_path])
+    catch {
+      _ =>
+        @process.run("C:\\Windows\\System32\\tar.exe", [
+          "-xf", archive_path, "-C", staging_dir,
+        ])
+    }
   } else {
-    "tar"
+    let tar_cmd = if is_win {
+      "C:\\Windows\\System32\\tar.exe"
+    } else {
+      "tar"
+    }
+    @process.run(tar_cmd, ["-xf", archive_path, "-C", staging_dir])
   }
-  let tar_res = @process.run(tar_cmd, ["-xf", archive_path, "-C", staging_dir])
-  if tar_res.exit_code != 0 {
-    fail("Archive extraction failed with exit code \{tar_res.exit_code}")
+  if extract_res.exit_code != 0 {
+    fail("Archive extraction failed with exit code \{extract_res.exit_code}")
   }
 
   let gn_args_path = normalize_extracted_dir(staging_dir, dest_dir, spec)

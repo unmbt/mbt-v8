@@ -4,15 +4,37 @@ fn is_host_windows() -> Bool {
 }
 
 ///|
+fn to_win_path(p : String) -> String {
+  p.replace_all(old="/", new="\\")
+}
+
+///|
+fn resolve_depot_tool(config : BuildConfig, tool : String) -> String {
+  match config.depot_tools_dir {
+    Some(dt) if dt.length() > 0 => {
+      let full = join_path(dt, tool)
+      if is_host_windows() {
+        to_win_path(full)
+      } else {
+        full
+      }
+    }
+    _ => tool
+  }
+}
+
+///|
 fn build_depot_env(config : BuildConfig) -> Map[String, String] {
   let env_map : Map[String, String] = { "DEPOT_TOOLS_WIN_TOOLCHAIN": "0" }
   if config.depot_tools_dir is Some(dt) && dt.length() > 0 {
-    let sep = if is_host_windows() { ";" } else { ":" }
+    let is_win = is_host_windows()
+    let sep = if is_win { ";" } else { ":" }
+    let dt_norm = if is_win { to_win_path(dt) } else { dt }
     let existing = @env.get_env_var("PATH").unwrap_or("")
     env_map["PATH"] = if existing.length() > 0 {
-      dt + sep + existing
+      dt_norm + sep + existing
     } else {
-      dt
+      dt_norm
     }
   }
   env_map
@@ -138,7 +160,7 @@ pub async fn step_fetch(config : BuildConfig) -> Unit {
   }
   if !@fs.exists(join_path(v8_dir, ".git")) {
     run_checked(
-      "fetch",
+      resolve_depot_tool(config, "fetch"),
       ["--no-history", "v8"],
       cwd=src_root,
       extra_env=env_map,
@@ -168,7 +190,7 @@ pub async fn step_fetch(config : BuildConfig) -> Unit {
     dry_run=config.dry_run,
   )
   run_checked(
-    "gclient",
+    resolve_depot_tool(config, "gclient"),
     ["sync", "-D", "--no-history"],
     cwd=src_root,
     extra_env=env_map,
@@ -207,7 +229,7 @@ pub async fn step_gen(config : BuildConfig) -> Unit {
     @fs.write_text(join_path(out_abs, "args.gn"), args_gn)
   }
   run_checked(
-    "gn",
+    resolve_depot_tool(config, "gn"),
     ["gen", out_rel],
     cwd=v8_dir,
     extra_env=env_map,
@@ -219,7 +241,7 @@ pub async fn step_gen(config : BuildConfig) -> Unit {
     return
   }
   let gn_list = run_collect(
-    "gn",
+    resolve_depot_tool(config, "gn"),
     ["args", out_rel, "--list"],
     cwd=v8_dir,
     extra_env=env_map,
@@ -250,7 +272,7 @@ pub async fn step_compile(config : BuildConfig) -> Unit {
   let joined = ninja_args.join(" ")
   println("[v8-builder] Step compile: ninja \{joined}")
   run_checked(
-    "ninja",
+    resolve_depot_tool(config, "ninja"),
     ninja_args,
     cwd=v8_dir,
     extra_env=env_map,
