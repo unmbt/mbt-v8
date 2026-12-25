@@ -17,6 +17,8 @@ typedef enum {
   MBT_V8_ERR_MODULE = 6,
   MBT_V8_ERR_INTERNAL = 7,
   MBT_V8_ERR_TYPESCRIPT = 8,
+  MBT_V8_ERR_TERMINATED = 9,
+  MBT_V8_ERR_OUT_OF_MEMORY = 10,
 } mbt_v8_status_t;
 
 typedef enum {
@@ -43,7 +45,7 @@ void mbt_v8_platform_init(void);
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_abi_probe(void);
 
-// Phase 1: Isolate, Context, and UTF-8 eval with structured V8ErrorOut
+// Phase 1 + Hardening: Isolate, Context, termination, OOM limits, heap stats, and UTF-8 eval
 MOONBIT_FFI_EXPORT
 void *mbt_v8_isolate_placeholder(void);
 
@@ -51,12 +53,26 @@ MOONBIT_FFI_EXPORT
 int32_t mbt_v8_isolate_new(
   int32_t isolate_id,
   moonbit_bytes_t snapshot_or_empty,
+  int32_t max_heap_mb,
   void **out_isolate,
   moonbit_bytes_t *out_err
 );
 
 MOONBIT_FFI_EXPORT
 void mbt_v8_isolate_dispose(void *isolate_handle);
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_isolate_terminate_execution(void *isolate_handle);
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_isolate_cancel_terminate_execution(void *isolate_handle);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_isolate_heap_statistics(
+  void *isolate_handle,
+  moonbit_bytes_t *out_stats_bytes,
+  moonbit_bytes_t *out_err
+);
 
 MOONBIT_FFI_EXPORT
 void *mbt_v8_context_placeholder(void);
@@ -77,15 +93,22 @@ int32_t mbt_v8_context_eval_utf8(
   void *context_handle,
   moonbit_bytes_t code_utf8,
   moonbit_bytes_t filename_utf8,
+  int32_t timeout_ms,
   moonbit_bytes_t *out_result_utf8,
   moonbit_bytes_t *out_err
 );
 
-// Phase 2: V8Value handles and Slot-Table + FuncRef host callback trampoline
+// Phase 2 + Strongly-Typed Callbacks: V8Value handles and Slot-Table + FuncRef trampolines
 typedef moonbit_bytes_t (*mbt_v8_host_dispatch_fn)(
   int32_t context_id,
   int32_t slot_id,
   moonbit_bytes_t args_encoded
+);
+
+typedef void (*mbt_v8_value_host_dispatch_fn)(
+  int32_t context_id,
+  int32_t slot_id,
+  int32_t argc
 );
 
 typedef void (*mbt_v8_isolate_cleanup_fn)(int32_t isolate_id);
@@ -93,6 +116,9 @@ typedef void (*mbt_v8_context_cleanup_fn)(int32_t context_id);
 
 MOONBIT_FFI_EXPORT
 void mbt_v8_set_host_dispatcher(mbt_v8_host_dispatch_fn dispatcher);
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_set_value_host_dispatcher(mbt_v8_value_host_dispatch_fn dispatcher);
 
 MOONBIT_FFI_EXPORT
 void mbt_v8_set_isolate_cleanup(mbt_v8_isolate_cleanup_fn cleanup);
@@ -109,6 +135,35 @@ int32_t mbt_v8_context_register_fn(
 );
 
 MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_register_value_fn(
+  void *context_handle,
+  moonbit_bytes_t name_utf8,
+  int32_t slot_id,
+  moonbit_bytes_t *out_err
+);
+
+// Borrowed non-owning Context/Isolate view inside an active host callback (eliminates U3 cycles)
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_host_current_context(
+  void **out_isolate,
+  void **out_context,
+  int32_t *out_isolate_id,
+  int32_t *out_context_id
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_host_get_arg_value(
+  int32_t index,
+  void **out_value
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_host_set_return_value(void *value_handle);
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_host_set_return_error(moonbit_bytes_t err_utf8);
+
+MOONBIT_FFI_EXPORT
 void *mbt_v8_value_placeholder(void);
 
 MOONBIT_FFI_EXPORT
@@ -116,6 +171,17 @@ void mbt_v8_value_dispose(void *value_handle);
 
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_value_type_tag(void *value_handle);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_new_primitive(
+  void *context_handle,
+  int32_t kind,
+  int32_t bool_val,
+  double num_val,
+  moonbit_string_t str_val,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
 
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_value_to_json(
@@ -162,7 +228,7 @@ int32_t mbt_v8_live_values(void);
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_live_buffers(void);
 
-// Phase 3: Code Cache, Heap Snapshot, and ESM Module Loader
+// Phase 3: Code Cache, Heap Snapshot, and ESM Module Loader (sync + async top-level await)
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_compile_code_cache(
   void *isolate_handle,
@@ -178,6 +244,7 @@ int32_t mbt_v8_context_eval_with_code_cache(
   moonbit_bytes_t source_or_placeholder,
   moonbit_bytes_t cache_bytes,
   moonbit_bytes_t filename_utf8,
+  int32_t timeout_ms,
   moonbit_bytes_t *out_result_utf8,
   moonbit_bytes_t *out_err
 );
@@ -205,16 +272,40 @@ int32_t mbt_v8_context_eval_esm(
   moonbit_bytes_t entry_specifier_utf8,
   moonbit_bytes_t entry_source_utf8,
   int32_t resolver_slot_id,
+  int32_t timeout_ms,
   moonbit_bytes_t *out_result_utf8,
   moonbit_bytes_t *out_err
 );
 
-// Phase 4: UTF-16 direct fast-path, BackingStore zero-copy buffer, microtasks & Promises
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_eval_esm_start(
+  void *context_handle,
+  moonbit_bytes_t entry_specifier_utf8,
+  moonbit_bytes_t entry_source_utf8,
+  int32_t resolver_slot_id,
+  int32_t timeout_ms,
+  void **out_eval_value,
+  void **out_namespace_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_esm_extract_result_utf16(
+  void *context_handle,
+  void *eval_value_handle,
+  void *namespace_value_handle,
+  int32_t timeout_ms,
+  moonbit_string_t *out_result_utf16,
+  moonbit_bytes_t *out_err
+);
+
+// Phase 4: UTF-16 direct fast-path, BackingStore zero-copy buffer, microtasks, Promises & Native Timer Bridge
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_context_eval_utf16(
   void *context_handle,
   moonbit_string_t code_utf16,
   moonbit_string_t filename_utf16,
+  int32_t timeout_ms,
   moonbit_string_t *out_result_utf16,
   moonbit_bytes_t *out_err
 );
@@ -224,6 +315,7 @@ int32_t mbt_v8_context_eval_value_utf16(
   void *context_handle,
   moonbit_string_t code_utf16,
   moonbit_string_t filename_utf16,
+  int32_t timeout_ms,
   void **out_value,
   moonbit_bytes_t *out_err
 );
@@ -314,6 +406,13 @@ MOONBIT_FFI_EXPORT
 void mbt_v8_isolate_perform_microtask_checkpoint(void *isolate_handle);
 
 MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_perform_microtask_checkpoint(
+  void *context_handle,
+  int32_t timeout_ms,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
 int32_t mbt_v8_value_promise_state(
   void *context_handle,
   void *value_handle,
@@ -325,9 +424,38 @@ MOONBIT_FFI_EXPORT
 int32_t mbt_v8_value_promise_result_utf16(
   void *context_handle,
   void *value_handle,
+  int32_t timeout_ms,
   moonbit_string_t *out_result_utf16,
   moonbit_bytes_t *out_err
 );
+
+// Native C++ timer table & integer-channel timer bridge (zero JS intrinsic fragility)
+typedef void (*mbt_v8_timer_event_fn)(
+  int32_t context_id,
+  int32_t op,
+  int32_t timer_id,
+  int32_t delay_ms
+);
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_set_timer_callback(mbt_v8_timer_event_fn callback);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_install_timer_bridge(
+  void *context_handle,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_fire_timer(
+  void *context_handle,
+  int32_t timer_id,
+  int32_t timeout_ms,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_context_clear_timers(void *context_handle);
 
 #ifdef __cplusplus
 }

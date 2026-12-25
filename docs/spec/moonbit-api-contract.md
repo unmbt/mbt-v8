@@ -18,6 +18,8 @@ pub(all) suberror V8Error {
   ModuleError(message~ : String, stack~ : String, line~ : Int, column~ : Int)
   TypeScriptError(message~ : String, line~ : Int, column~ : Int)
   InternalError(message~ : String)
+  ExecutionTerminated(message~ : String)
+  OutOfMemory(message~ : String)
 }
 
 ///|
@@ -48,8 +50,25 @@ pub struct Context {
 
 ///|
 /// 创建新的 V8 Isolate；未手动调用 init_v8() 时内部可自动确保已初始化。
-/// 可选传入由 create_snapshot 生成的自定义 Heap Snapshot Bytes 加速冷启动。
-pub fn Isolate::new(snapshot? : Bytes) -> Isolate raise V8Error
+/// - `snapshot`: 可选传入由 create_snapshot 生成的自定义 Heap Snapshot Bytes 加速冷启动（仅来自可信来源；FNV-1a 信封防损坏与版本错配，非密码学签名）。
+/// - `max_heap_mb`: 可选堆与 ArrayBuffer 内存上限（MiB），超限时安全抛出 `V8Error::OutOfMemory` / JS `RangeError` 而非终止进程。
+pub fn Isolate::new(snapshot? : Bytes, max_heap_mb? : Int) -> Isolate raise V8Error
+
+///|
+/// 作用域自动释放 Helper（内部 defer dispose）
+pub fn[T] Isolate::with_new(snapshot? : Bytes, max_heap_mb? : Int, f : (Isolate) -> T raise) -> T raise
+
+///|
+/// 跨线程安全请求立即终止当前 Isolate 中正在运行的 JS 执行
+pub fn Isolate::terminate_execution(self : Isolate) -> Unit
+
+///|
+/// 取消挂起的终止请求
+pub fn Isolate::cancel_terminate_execution(self : Isolate) -> Unit
+
+///|
+/// 查询实时 V8 堆统计信息（GetHeapStatistics）
+pub fn Isolate::heap_statistics(self : Isolate) -> HeapStatistics raise V8Error
 
 ///|
 /// 显式确定性释放当前 Isolate 句柄并清理宿主回调表（幂等，重复调用安全）。
@@ -61,15 +80,20 @@ pub fn Isolate::dispose(self : Isolate) -> Unit
 pub fn Context::new(isolate : Isolate) -> Context raise V8Error
 
 ///|
+/// 作用域自动释放 Context Helper（内部 defer dispose）
+pub fn[T] Context::with_new(isolate : Isolate, f : (Context) -> T raise) -> T raise
+
+///|
 /// 显式确定性释放 Context 句柄（幂等）
 pub fn Context::dispose(self : Context) -> Unit
 
 ///|
-/// 执行纯 JavaScript 代码并以字符串形式返回求值结果
+/// 执行纯 JavaScript 代码并以字符串形式返回求值结果；可选 `timeout_ms` 限制 CPU 时限
 pub fn Context::eval_js(
   self : Context,
   code : String,
   filename? : String = "<eval>",
+  timeout_ms? : Int,
 ) -> String raise V8Error
 
 ///|
@@ -78,6 +102,7 @@ pub fn Context::eval_js_utf8(
   self : Context,
   code : Bytes,
   filename? : String = "<eval>",
+  timeout_ms? : Int,
 ) -> Bytes raise V8Error
 ```
 
@@ -149,9 +174,23 @@ pub fn Context::register_fn(
   name : String,
   handler : (Array[String]) -> String raise V8Error,
 ) -> Unit raise V8Error
-```
 
-> **Phase 3+ 扩充方向**：在不破坏 `register_fn` 的前提下，可新增 `Context::register_value_fn(name, (Array[V8Value]) -> V8Value raise V8Error)` 支持强类型对象/二进制交互。
+///|
+/// 首参动态传入借用 `Context` 视图的宿主函数注册，避免闭包捕获 `ctx` 导致忘记 `dispose()` 时的根锚定循环。
+pub fn Context::register_ctx_fn(
+  self : Context,
+  name : String,
+  handler : (Context, Array[String]) -> String raise V8Error,
+) -> Unit raise V8Error
+
+///|
+/// 强类型宿主函数注册：直接接收与返回 `V8Value`（零字符串化开销，配合 `V8Buffer` 支持零拷贝二进制交互）。
+pub fn Context::register_value_fn(
+  self : Context,
+  name : String,
+  handler : (Context, Array[V8Value]) -> V8Value raise V8Error,
+) -> Unit raise V8Error
+```
 
 ---
 
@@ -227,10 +266,21 @@ pub fn Context::eval_esm(
 pub fn Isolate::perform_microtask_checkpoint(self : Isolate) -> Unit
 
 ///|
-/// 结合 moonbitlang/core/async 驱动携带 Promise / setTimeout 的异步 JS/TS 脚本直到结算
+/// 结合 moonbitlang/core/async 驱动携带 Promise / setTimeout / setInterval 的异步 JS/TS 脚本直到结算（同 Context 并发调用自动协作排队，可选 `timeout_ms` 限制同步 turn 与异步等待总时长）
 pub async fn Context::eval_js_async(
   self : Context,
   code : String,
   filename? : String = "<async>",
+  timeout_ms? : Int,
+) -> String raise V8Error
+
+///|
+/// 异步执行携带顶层 `await` 的 JS/TS ES 模块图并提取结果（可选 `timeout_ms` 限制总时长）
+pub async fn Context::eval_esm_async(
+  self : Context,
+  entry_specifier : String,
+  entry_source : Bytes,
+  resolve : (String, String) -> (String, Bytes) raise V8Error,
+  timeout_ms? : Int,
 ) -> String raise V8Error
 ```

@@ -38,7 +38,7 @@ fn target_spec(target : String) -> TargetSpec? {
         target: "linux-x64",
         filename: "v8_Linux_x64.tar.xz",
         url: base + "v8_Linux_x64.tar.xz",
-        sha256: "",
+        sha256: "47b9e596c350c1644b67d75ebbda33e8b73b9ec94636b5ec1f4fe49bc9baeb2d",
         lib_name: "libv8_monolith.a",
       })
     "darwin-arm64" =>
@@ -46,7 +46,7 @@ fn target_spec(target : String) -> TargetSpec? {
         target: "darwin-arm64",
         filename: "v8_macOS_arm64.tar.xz",
         url: base + "v8_macOS_arm64.tar.xz",
-        sha256: "",
+        sha256: "0e59cbce8c7b6661558ec80217b0f86fcbc75a3cddd3d49253a5f662d3bd0319",
         lib_name: "libv8_monolith.a",
       })
     "darwin-x64" =>
@@ -54,7 +54,7 @@ fn target_spec(target : String) -> TargetSpec? {
         target: "darwin-x64",
         filename: "v8_macOS_x64.tar.xz",
         url: base + "v8_macOS_x64.tar.xz",
-        sha256: "",
+        sha256: "8476c56a70f4845e7aaf0f3f0ba89861230c10af8b59b6c475ba1245a539ac9c",
         lib_name: "libv8_monolith.a",
       })
     _ => None
@@ -394,9 +394,12 @@ async fn normalize_extracted_dir(
 }
 
 ///|
-fn render_moon_pkg(target : String, defines : Array[String]) -> String {
+fn platform_link_config(
+  target : String,
+  defines : Array[String],
+) -> (String, String, String, String) {
   let flag_parts : Array[String] = []
-  let (cc, stub_cc, link_flags) = match target {
+  match target {
     "win32-x64" => {
       for d in defines {
         flag_parts.push("-D" + d)
@@ -405,6 +408,7 @@ fn render_moon_pkg(target : String, defines : Array[String]) -> String {
       (
         "cl.exe",
         "scripts/win/cxx.cmd",
+        flag_parts.join(" "),
         "third_party/v8/lib/v8_monolith.lib winmm.lib dbghelp.lib shlwapi.lib advapi32.lib",
       )
     }
@@ -414,8 +418,9 @@ fn render_moon_pkg(target : String, defines : Array[String]) -> String {
         flag_parts.push("-D" + d)
       }
       flag_parts.push("-Ithird_party/v8/include")
+      let cc = @env.get_env_var("MBT_V8_CC").unwrap_or("clang")
       let cxx = @env.get_env_var("MBT_V8_CXX").unwrap_or("clang++")
-      (cxx, cxx, "-Lthird_party/v8/lib -lv8_monolith -lc++")
+      (cc, cxx, flag_parts.join(" "), "-Lthird_party/v8/lib -lv8_monolith -lc++")
     }
     "linux-x64" => {
       flag_parts.push("-std=c++20")
@@ -423,17 +428,34 @@ fn render_moon_pkg(target : String, defines : Array[String]) -> String {
         flag_parts.push("-D" + d)
       }
       flag_parts.push("-Ithird_party/v8/include")
+      let cc = @env.get_env_var("MBT_V8_CC").unwrap_or("clang")
       let cxx = @env.get_env_var("MBT_V8_CXX").unwrap_or("clang++")
-      (cxx, cxx, "-Lthird_party/v8/lib -lv8_monolith -lstdc++ -lpthread -ldl -lm")
+      (
+        cc,
+        cxx,
+        flag_parts.join(" "),
+        "-Lthird_party/v8/lib -lv8_monolith -lstdc++ -lpthread -ldl -lm",
+      )
     }
-    _ => ("clang++", "clang++", "-Lthird_party/v8/lib -lv8_monolith")
+    _ =>
+      (
+        "clang",
+        "clang++",
+        flag_parts.join(" "),
+        "-Lthird_party/v8/lib -lv8_monolith",
+      )
   }
-  let stub_flags = flag_parts.join(" ")
+}
+
+///|
+fn render_moon_pkg(target : String, defines : Array[String]) -> String {
+  let (cc, stub_cc, stub_flags, link_flags) = platform_link_config(
+    target, defines,
+  )
   let sb = StringBuilder(capacity=640)
   sb.write_string("import {\n")
   sb.write_string("  \"moonbitlang/core/async\",\n")
   sb.write_string("  \"moonbitlang/core/encoding/utf8\",\n")
-  sb.write_string("  \"moonbitlang/core/string\",\n")
   sb.write_string("  \"unmbt/ts-strip\" @ts_strip,\n")
   sb.write_string("}\n\n")
   sb.write_string("import {\n")
@@ -454,6 +476,102 @@ fn render_moon_pkg(target : String, defines : Array[String]) -> String {
   sb.write_string("  },\n")
   sb.write_string(")\n")
   sb.to_string()
+}
+
+///|
+fn render_cmd_main_pkg(target : String, defines : Array[String]) -> String {
+  let (cc, _, _, link_flags) = platform_link_config(target, defines)
+  let sb = StringBuilder(capacity=480)
+  sb.write_string("import {\n")
+  sb.write_string("  \"unmbt/v8\" @v8,\n")
+  sb.write_string("  \"moonbitlang/core/async/fs\",\n")
+  sb.write_string("  \"moonbitlang/core/encoding/utf8\",\n")
+  sb.write_string("  \"moonbitlang/core/env\",\n")
+  sb.write_string("  \"moonbitlang/core/string\",\n")
+  sb.write_string("}\n\n")
+  sb.write_string("pkgtype(kind: \"executable\")\n\n")
+  sb.write_string("supported_targets = \"native\"\n\n")
+  sb.write_string("options(\n")
+  sb.write_string("  \"allow-experimental-packages\": true,\n")
+  sb.write_string("  link: {\n")
+  sb.write_string("    \"native\": {\n")
+  sb.write_string("      \"cc\": \"\{cc}\",\n")
+  sb.write_string("      \"cc-link-flags\": \"\{link_flags}\",\n")
+  sb.write_string("    },\n")
+  sb.write_string("  },\n")
+  sb.write_string(")\n")
+  sb.to_string()
+}
+
+///|
+fn render_test262_pkg(target : String, defines : Array[String]) -> String {
+  let (cc, _, _, link_flags) = platform_link_config(target, defines)
+  let sb = StringBuilder(capacity=480)
+  sb.write_string("import {\n")
+  sb.write_string("  \"unmbt/v8\",\n")
+  sb.write_string("  \"moonbitlang/core/async/fs\",\n")
+  sb.write_string("  \"moonbitlang/core/encoding/utf8\",\n")
+  sb.write_string("}\n\n")
+  sb.write_string("import {\n")
+  sb.write_string("  \"moonbitlang/core/async\",\n")
+  sb.write_string("} for \"test\"\n\n")
+  sb.write_string("pkgtype(kind: \"library\")\n\n")
+  sb.write_string("supported_targets = \"native\"\n\n")
+  sb.write_string("options(\n")
+  sb.write_string("  \"allow-experimental-packages\": true,\n")
+  sb.write_string("  link: {\n")
+  sb.write_string("    \"native\": {\n")
+  sb.write_string("      \"cc\": \"\{cc}\",\n")
+  sb.write_string("      \"cc-link-flags\": \"\{link_flags}\",\n")
+  sb.write_string("    },\n")
+  sb.write_string("  },\n")
+  sb.write_string(")\n")
+  sb.to_string()
+}
+
+///|
+fn render_test262_cmd_pkg(target : String, defines : Array[String]) -> String {
+  let (cc, _, _, link_flags) = platform_link_config(target, defines)
+  let sb = StringBuilder(capacity=480)
+  sb.write_string("import {\n")
+  sb.write_string("  \"unmbt/v8_test262\" @test262,\n")
+  sb.write_string("  \"moonbitlang/core/async\",\n")
+  sb.write_string("  \"moonbitlang/core/async/fs\",\n")
+  sb.write_string("  \"moonbitlang/core/env\",\n")
+  sb.write_string("  \"moonbitlang/core/string\",\n")
+  sb.write_string("}\n\n")
+  sb.write_string("pkgtype(kind: \"executable\")\n\n")
+  sb.write_string("supported_targets = \"native\"\n\n")
+  sb.write_string("options(\n")
+  sb.write_string("  \"allow-experimental-packages\": true,\n")
+  sb.write_string("  link: {\n")
+  sb.write_string("    \"native\": {\n")
+  sb.write_string("      \"cc\": \"\{cc}\",\n")
+  sb.write_string("      \"cc-link-flags\": \"\{link_flags}\",\n")
+  sb.write_string("    },\n")
+  sb.write_string("  },\n")
+  sb.write_string(")\n")
+  sb.to_string()
+}
+
+///|
+async fn write_all_moon_pkgs(target : String, defines : Array[String]) -> Unit {
+  @fs.write_text("moon.pkg", render_moon_pkg(target, defines))
+  if @fs.exists("cmd/main/moon.pkg") {
+    @fs.write_text("cmd/main/moon.pkg", render_cmd_main_pkg(target, defines))
+  }
+  if @fs.exists("test262/moon.pkg") {
+    @fs.write_text("test262/moon.pkg", render_test262_pkg(target, defines))
+  }
+  if @fs.exists("test262/cmd/main/moon.pkg") {
+    @fs.write_text(
+      "test262/cmd/main/moon.pkg",
+      render_test262_cmd_pkg(target, defines),
+    )
+  }
+  println(
+    "[fetch_v8] Updated moon.pkg, cmd/main/moon.pkg, and test262/**/moon.pkg for \{target}.",
+  )
 }
 
 ///|
@@ -765,8 +883,7 @@ fn main {
     println("[fetch_v8] Cache hit at \{dest_dir} (verified build_meta.json).")
     if configure {
       let defines = read_defines_from_meta(meta_path)
-      @fs.write_text("src/moon.pkg", render_moon_pkg(spec.target, defines))
-      println("[fetch_v8] Updated src/moon.pkg for \{spec.target}.")
+      write_all_moon_pkgs(spec.target, defines)
     }
     return
   }
@@ -797,9 +914,15 @@ fn main {
         curl_args.push("-o")
         curl_args.push(tmp_file)
         curl_args.push(download_url)
-        ignore(
-          @process.run("curl", curl_args, stdout=Inherit, stderr=Inherit),
+        let dl_res = @process.run(
+          "curl",
+          curl_args,
+          stdout=Inherit,
+          stderr=Inherit,
         )
+        if dl_res.exit_code != 0 {
+          fail("curl download failed with exit code \{dl_res.exit_code}")
+        }
         @fs.rename(tmp_file, cached, replace=true)
       } else {
         println("[fetch_v8] Using cached archive: \{cached}")
@@ -834,7 +957,17 @@ fn main {
   @fs.mkdir(staging_dir, recursive=true, allow_existing=true)
 
   println("[fetch_v8] Extracting \{archive_path} ...")
-  ignore(@process.run("tar", ["-xf", archive_path, "-C", staging_dir]))
+  // H7 fix: On Windows (including Git Bash in CI), explicitly use Windows' built-in
+  // libarchive bsdtar which supports .7z archives instead of Git Bash's GNU tar.
+  let tar_cmd = if @env.get_env_var("OS") == Some("Windows_NT") {
+    "C:\\Windows\\System32\\tar.exe"
+  } else {
+    "tar"
+  }
+  let tar_res = @process.run(tar_cmd, ["-xf", archive_path, "-C", staging_dir])
+  if tar_res.exit_code != 0 {
+    fail("Archive extraction failed with exit code \{tar_res.exit_code}")
+  }
 
   let gn_args_path = normalize_extracted_dir(staging_dir, dest_dir, spec)
   @fs.remove(staging_dir, recursive=true, allow_missing=true)
@@ -890,7 +1023,6 @@ fn main {
   println("[fetch_v8]   meta:    \{meta_path}")
   if configure {
     let defines = read_defines_from_meta(meta_path)
-    @fs.write_text("src/moon.pkg", render_moon_pkg(spec.target, defines))
-    println("[fetch_v8] Updated src/moon.pkg for \{spec.target}.")
+    write_all_moon_pkgs(spec.target, defines)
   }
 }

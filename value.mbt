@@ -1,8 +1,8 @@
 ///|
 /// A persistent, GC-safe handle to a V8 heap value backed by `v8::Global<v8::Value>`
 /// and an atomic strong reference to its owning `MbtIsolateCore`.
-pub struct V8Value {
-  priv raw : RawValue
+struct V8Value {
+  raw : RawValue
 }
 
 ///|
@@ -29,13 +29,16 @@ pub fn Context::eval_value(
   self : Context,
   code : String,
   filename~ : String = "<eval>",
+  timeout_ms? : Int32,
 ) -> V8Value raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   let out_val = Ref(mbt_v8_value_placeholder())
   let out_err = Ref(b"")
   let status = mbt_v8_context_eval_value_utf16(
     self.raw,
     code,
     filename,
+    t_ms,
     out_val,
     out_err,
   )
@@ -43,6 +46,67 @@ pub fn Context::eval_value(
     raise v8_error_from_status(status, out_err.val)
   }
   { raw: out_val.val, }
+}
+
+///|
+fn Context::new_primitive_value(
+  self : Context,
+  kind : Int32,
+  bool_val : Int32,
+  num_val : Double,
+  str_val : String,
+) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_new_primitive(
+    self.raw,
+    kind,
+    bool_val,
+    num_val,
+    str_val,
+    out_val,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
+/// Create a `V8Value` holding JS `undefined` in this `Context`.
+pub fn Context::undefined(self : Context) -> V8Value raise V8Error {
+  self.new_primitive_value(0, 0, 0.0, "")
+}
+
+///|
+/// Create a `V8Value` holding JS `null` in this `Context`.
+pub fn Context::null(self : Context) -> V8Value raise V8Error {
+  self.new_primitive_value(1, 0, 0.0, "")
+}
+
+///|
+/// Create a `V8Value` holding a JS `Boolean` in this `Context`.
+pub fn Context::new_bool(self : Context, value : Bool) -> V8Value raise V8Error {
+  self.new_primitive_value(2, if value { 1 } else { 0 }, 0.0, "")
+}
+
+///|
+/// Create a `V8Value` holding a JS `Number` in this `Context`.
+pub fn Context::new_number(
+  self : Context,
+  value : Double,
+) -> V8Value raise V8Error {
+  self.new_primitive_value(3, 0, value, "")
+}
+
+///|
+/// Create a `V8Value` holding a JS `String` in this `Context` via UTF-16 direct copy.
+pub fn Context::new_string(
+  self : Context,
+  value : String,
+) -> V8Value raise V8Error {
+  self.new_primitive_value(5, 0, 0.0, value)
 }
 
 ///|

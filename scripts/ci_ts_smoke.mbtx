@@ -1,0 +1,142 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+/// Cross-platform smoke & TypeScript test suite executed against the packaged
+/// native `mbt-v8` binary in CI (Linux, macOS, Windows).
+///
+/// Usage:
+///   moonx scripts/ci_ts_smoke.mbtx <path-to-mbt-v8-binary>
+async fn run_expect_ok(
+  bin : String,
+  args : Array[String],
+  expected_substr : String,
+  label : String,
+) -> Unit {
+  let res = @process.run(bin, args, stdout=Collect, stderr=Collect)
+  let out = res.stdout_text().trim().to_owned()
+  if res.exit_code != 0 {
+    fail(
+      "[\{label}] exited with \{res.exit_code}\nstdout: \{out}\nstderr: \{res.stderr_text()}",
+    )
+  }
+  if !out.contains(expected_substr) {
+    fail(
+      "[\{label}] expected stdout to contain '\{expected_substr}', got: '\{out}'",
+    )
+  }
+  println("[smoke] PASS: \{label} => \{out}")
+}
+
+///|
+async fn run_expect_fail(
+  bin : String,
+  args : Array[String],
+  expected_substr : String,
+  label : String,
+) -> Unit {
+  let res = @process.run(bin, args, stdout=Collect, stderr=Collect)
+  let combined = res.stdout_text() + "\n" + res.stderr_text()
+  if res.exit_code == 0 {
+    fail("[\{label}] expected non-zero exit code, got 0 (output: \{combined})")
+  }
+  if !combined.contains(expected_substr) {
+    fail(
+      "[\{label}] expected error output to contain '\{expected_substr}', got: '\{combined}'",
+    )
+  }
+  println("[smoke] PASS: \{label} (rejected cleanly)")
+}
+
+///|
+fn main {
+  let cli = @env.args()
+  if cli.length() < 2 {
+    fail("Usage: moonx scripts/ci_ts_smoke.mbtx <path-to-mbt-v8-binary>")
+  }
+  let bin = cli[1]
+  if !@fs.exists(bin) {
+    fail("Packaged binary not found: \{bin}")
+  }
+
+  // 1. Version check
+  run_expect_ok(bin, ["--version"], "mbt-v8 (V8 13.1.201.22)", "version")
+
+  // 2. Inline JS evaluation
+  run_expect_ok(bin, ["-e", "20 + 22"], "42", "inline-js")
+
+  // 3. Inline async JS (Promise + setTimeout)
+  run_expect_ok(
+    bin,
+    [
+      "--async", "-e", "new Promise(r => setTimeout(() => r('async-ok'), 10))",
+    ],
+    "async-ok",
+    "inline-async-js",
+  )
+
+  // 4. Inline TypeScript evaluation (interfaces, generics, unions, type assertions)
+  let ts_inline =
+    #|interface Box<T> { value: T }
+    #|function unwrap<T>(b: Box<T>): T { return b.value; }
+    #|const x: number | string = unwrap<number>({ value: 21 } as Box<number>);
+    #|(x as number) * 2
+  run_expect_ok(bin, ["--ts", "-e", ts_inline], "42", "inline-ts")
+
+  // 5. Multi-file TypeScript ESM with type imports, generics, console.log, and top-level await
+  let work_dir = "target/ci-ts-smoke"
+  @fs.remove(work_dir, recursive=true, allow_missing=true)
+  @fs.mkdir(work_dir, recursive=true, allow_existing=true)
+  defer @fs.remove(work_dir, recursive=true, allow_missing=true)
+
+  let math_ts =
+    #|export interface Vec2 {
+    #|  x: number;
+    #|  y: number;
+    #|}
+    #|export function normSq(v: Vec2): number {
+    #|  return v.x * v.x + v.y * v.y;
+    #|}
+    #|
+  let app_ts =
+    #|import { normSq, type Vec2 } from './math.ts';
+    #|const v: Vec2 = { x: 3, y: 4 };
+    #|const delayed: number = await new Promise<number>((resolve) => {
+    #|  setTimeout(() => resolve(normSq(v)), 10);
+    #|});
+    #|console.log('ts-console:' + delayed);
+    #|export default `ts-esm-ok:${delayed}`;
+    #|
+  @fs.write_text("\{work_dir}/math.ts", math_ts)
+  @fs.write_text("\{work_dir}/app.ts", app_ts)
+
+  run_expect_ok(
+    bin,
+    ["--esm", "--async", "\{work_dir}/app.ts"],
+    "ts-esm-ok:25",
+    "multifile-ts-esm-tla",
+  )
+
+  // 6. Timeout enforcement on untrusted infinite loop
+  run_expect_fail(
+    bin,
+    ["--timeout", "50", "-e", "while (true) {}"],
+    "ExecutionTerminated",
+    "timeout-guard",
+  )
+
+  // 7. Non-erasable TypeScript syntax cleanly surfaces TypeScriptError
+  run_expect_fail(
+    bin,
+    ["--ts", "-e", "enum Color { Red, Green }"],
+    "TypeScriptError",
+    "ts-non-erasable-enum",
+  )
+
+  println("[smoke] All 7 native binary JS/TS/ESM/sandbox smoke tests passed!")
+}

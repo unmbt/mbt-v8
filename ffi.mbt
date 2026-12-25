@@ -1,14 +1,14 @@
 ///|
-type RawIsolate
+priv type RawIsolate
 
 ///|
-type RawContext
+priv type RawContext
 
 ///|
-type RawValue
+priv type RawValue
 
 ///|
-type RawBuffer
+priv type RawBuffer
 
 ///|
 extern "c" fn mbt_v8_version() -> Bytes = "mbt_v8_version"
@@ -24,6 +24,7 @@ extern "c" fn mbt_v8_isolate_placeholder() -> RawIsolate = "mbt_v8_isolate_place
 extern "c" fn mbt_v8_isolate_new(
   isolate_id : Int32,
   snapshot_or_empty : Bytes,
+  max_heap_mb : Int32,
   out_isolate : Ref[RawIsolate],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_isolate_new"
@@ -31,6 +32,26 @@ extern "c" fn mbt_v8_isolate_new(
 ///|
 #borrow(isolate_handle)
 extern "c" fn mbt_v8_isolate_dispose(isolate_handle : RawIsolate) -> Unit = "mbt_v8_isolate_dispose"
+
+///|
+#borrow(isolate_handle)
+extern "c" fn mbt_v8_isolate_terminate_execution(
+  isolate_handle : RawIsolate,
+) -> Unit = "mbt_v8_isolate_terminate_execution"
+
+///|
+#borrow(isolate_handle)
+extern "c" fn mbt_v8_isolate_cancel_terminate_execution(
+  isolate_handle : RawIsolate,
+) -> Unit = "mbt_v8_isolate_cancel_terminate_execution"
+
+///|
+#borrow(isolate_handle, out_stats_bytes, out_err)
+extern "c" fn mbt_v8_isolate_heap_statistics(
+  isolate_handle : RawIsolate,
+  out_stats_bytes : Ref[Bytes],
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_isolate_heap_statistics"
 
 ///|
 extern "c" fn mbt_v8_context_placeholder() -> RawContext = "mbt_v8_context_placeholder"
@@ -54,6 +75,7 @@ extern "c" fn mbt_v8_context_eval_utf8(
   context_handle : RawContext,
   code_utf8 : Bytes,
   filename_utf8 : Bytes,
+  timeout_ms : Int32,
   out_result_utf8 : Ref[Bytes],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_context_eval_utf8"
@@ -62,6 +84,11 @@ extern "c" fn mbt_v8_context_eval_utf8(
 extern "c" fn mbt_v8_set_host_dispatcher(
   dispatcher : FuncRef[(Int32, Int32, Bytes) -> Bytes],
 ) -> Unit = "mbt_v8_set_host_dispatcher"
+
+///|
+extern "c" fn mbt_v8_set_value_host_dispatcher(
+  dispatcher : FuncRef[(Int32, Int32, Int32) -> Unit],
+) -> Unit = "mbt_v8_set_value_host_dispatcher"
 
 ///|
 extern "c" fn mbt_v8_set_isolate_cleanup(
@@ -83,7 +110,52 @@ extern "c" fn mbt_v8_context_register_fn(
 ) -> Int32 = "mbt_v8_context_register_fn"
 
 ///|
+#borrow(context_handle, name_utf8, out_err)
+extern "c" fn mbt_v8_context_register_value_fn(
+  context_handle : RawContext,
+  name_utf8 : Bytes,
+  slot_id : Int32,
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_register_value_fn"
+
+///|
+#borrow(out_isolate, out_context, out_isolate_id, out_context_id)
+extern "c" fn mbt_v8_host_current_context(
+  out_isolate : Ref[RawIsolate],
+  out_context : Ref[RawContext],
+  out_isolate_id : Ref[Int32],
+  out_context_id : Ref[Int32],
+) -> Int32 = "mbt_v8_host_current_context"
+
+///|
+#borrow(out_value)
+extern "c" fn mbt_v8_host_get_arg_value(
+  index : Int32,
+  out_value : Ref[RawValue],
+) -> Int32 = "mbt_v8_host_get_arg_value"
+
+///|
+#borrow(value_handle)
+extern "c" fn mbt_v8_host_set_return_value(value_handle : RawValue) -> Int32 = "mbt_v8_host_set_return_value"
+
+///|
+#borrow(err_utf8)
+extern "c" fn mbt_v8_host_set_return_error(err_utf8 : Bytes) -> Unit = "mbt_v8_host_set_return_error"
+
+///|
 extern "c" fn mbt_v8_value_placeholder() -> RawValue = "mbt_v8_value_placeholder"
+
+///|
+#borrow(context_handle, str_val, out_value, out_err)
+extern "c" fn mbt_v8_value_new_primitive(
+  context_handle : RawContext,
+  kind : Int32,
+  bool_val : Int32,
+  num_val : Double,
+  str_val : String,
+  out_value : Ref[RawValue],
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_value_new_primitive"
 
 ///|
 #borrow(value_handle)
@@ -146,6 +218,7 @@ extern "c" fn mbt_v8_context_eval_with_code_cache(
   source_or_placeholder : Bytes,
   cache_bytes : Bytes,
   filename_utf8 : Bytes,
+  timeout_ms : Int32,
   out_result_utf8 : Ref[Bytes],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_context_eval_with_code_cache"
@@ -170,9 +243,34 @@ extern "c" fn mbt_v8_context_eval_esm(
   entry_specifier_utf8 : Bytes,
   entry_source_utf8 : Bytes,
   resolver_slot_id : Int32,
+  timeout_ms : Int32,
   out_result_utf8 : Ref[Bytes],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_context_eval_esm"
+
+///|
+#borrow(context_handle, entry_specifier_utf8, entry_source_utf8, out_eval_value, out_namespace_value, out_err)
+extern "c" fn mbt_v8_context_eval_esm_start(
+  context_handle : RawContext,
+  entry_specifier_utf8 : Bytes,
+  entry_source_utf8 : Bytes,
+  resolver_slot_id : Int32,
+  timeout_ms : Int32,
+  out_eval_value : Ref[RawValue],
+  out_namespace_value : Ref[RawValue],
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_eval_esm_start"
+
+///|
+#borrow(context_handle, eval_value_handle, namespace_value_handle, out_result_utf16, out_err)
+extern "c" fn mbt_v8_esm_extract_result_utf16(
+  context_handle : RawContext,
+  eval_value_handle : RawValue,
+  namespace_value_handle : RawValue,
+  timeout_ms : Int32,
+  out_result_utf16 : Ref[String],
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_esm_extract_result_utf16"
 
 ///|
 #borrow(context_handle, code_utf16, filename_utf16, out_result_utf16, out_err)
@@ -180,6 +278,7 @@ extern "c" fn mbt_v8_context_eval_utf16(
   context_handle : RawContext,
   code_utf16 : String,
   filename_utf16 : String,
+  timeout_ms : Int32,
   out_result_utf16 : Ref[String],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_context_eval_utf16"
@@ -190,6 +289,7 @@ extern "c" fn mbt_v8_context_eval_value_utf16(
   context_handle : RawContext,
   code_utf16 : String,
   filename_utf16 : String,
+  timeout_ms : Int32,
   out_value : Ref[RawValue],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_context_eval_value_utf16"
@@ -294,6 +394,14 @@ extern "c" fn mbt_v8_isolate_perform_microtask_checkpoint(
 ) -> Unit = "mbt_v8_isolate_perform_microtask_checkpoint"
 
 ///|
+#borrow(context_handle, out_err)
+extern "c" fn mbt_v8_context_perform_microtask_checkpoint(
+  context_handle : RawContext,
+  timeout_ms : Int32,
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_perform_microtask_checkpoint"
+
+///|
 #borrow(context_handle, value_handle, out_state, out_err)
 extern "c" fn mbt_v8_value_promise_state(
   context_handle : RawContext,
@@ -307,6 +415,32 @@ extern "c" fn mbt_v8_value_promise_state(
 extern "c" fn mbt_v8_value_promise_result_utf16(
   context_handle : RawContext,
   value_handle : RawValue,
+  timeout_ms : Int32,
   out_result_utf16 : Ref[String],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_value_promise_result_utf16"
+
+///|
+extern "c" fn mbt_v8_set_timer_callback(
+  callback : FuncRef[(Int32, Int32, Int32, Int32) -> Unit],
+) -> Unit = "mbt_v8_set_timer_callback"
+
+///|
+#borrow(context_handle, out_err)
+extern "c" fn mbt_v8_context_install_timer_bridge(
+  context_handle : RawContext,
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_install_timer_bridge"
+
+///|
+#borrow(context_handle, out_err)
+extern "c" fn mbt_v8_context_fire_timer(
+  context_handle : RawContext,
+  timer_id : Int32,
+  timeout_ms : Int32,
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_fire_timer"
+
+///|
+#borrow(context_handle)
+extern "c" fn mbt_v8_context_clear_timers(context_handle : RawContext) -> Unit = "mbt_v8_context_clear_timers"

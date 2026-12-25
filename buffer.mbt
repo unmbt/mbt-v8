@@ -5,8 +5,8 @@
 /// Sharing a `V8Buffer` with JavaScript via `attach_global` or acquiring one
 /// from JS via `V8Value::to_buffer` performs zero copies of the underlying
 /// memory while respecting MoonBit `Bytes` immutability and dual-GC safety.
-pub struct V8Buffer {
-  priv raw : RawBuffer
+struct V8Buffer {
+  raw : RawBuffer
 }
 
 ///|

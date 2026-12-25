@@ -113,3 +113,43 @@ csrc/shim_promise.cc   # microtask / promise
 
 `4.1 (P0)` → `4.2` → `4.3` → `4.4 / 4.5` → `4.6` → `4.7 / 4.8`。
 每一步均需：更新 `docs/spec/*`（若涉及公开 API / C ABI）、新增 ADR（编号 `007+`）、补充回归测试并通过 Debug / Release / ASan 三道门禁。
+
+---
+
+## 6. 落地进度更新（ADR-007 实施记录）
+
+| 项 | 原编号 | 状态 | 实现与验证要点 |
+| :-- | :-- | :-- | :-- |
+| CPU 时限与 `terminate_execution` | U1 / §4.1 | **已落地** | `Isolate::{terminate_execution,cancel_terminate_execution}`、`timeout_ms?`（全 eval 路径）、`EvalGuard` 嵌套安全与退出自动恢复、`V8Error::ExecutionTerminated` |
+| 堆上限与 OOM 防护 | U2 / §4.1 | **已落地** | `Isolate::new(max_heap_mb?)`、`NearHeapLimitCallback` + `AutomaticallyRestoreInitialHeapLimit(0.5)`、`BoundedArrayBufferAllocator` + `NewBackingStore` 前置配额校验、`V8Error::OutOfMemory` |
+| 生命周期人体工学 | U3 / §4.2 | **已落地** | `Isolate::with_new`、`Context::with_new`、`MbtContextCore` 非拥有视图 + `Context::register_ctx_fn`（白盒证实忘记 `.dispose()` 仍零泄漏） |
+| 异步定时器、并发与顶层 `await` ESM | U4 / U5 / §4.3 | **已落地** | C++ 原生整数通道定时器桥（`globalThis` 零 `__mbt_v8_*` 属性残留）、`setInterval`/`clearInterval`、每 `Context` `@async.Mutex` 并发排队、`Context::eval_esm_async` |
+| C++ Shim 模块化 | §4.4 | **已落地** | 拆分为 `csrc/shim_internal.h` + `shim_{core,value,host,cache,esm,buffer,promise}.cc`，`csrc/v8_shim.cc` 保留为薄聚合入口 |
+| 构建与 ASan 体验 | §4.5 | **已落地** | `scripts/touch_entry.mbtx`（内容指纹幂等刷新入口）、`scripts/run_asan.mbtx`（免手改 `src/moon.pkg` 的跨平台 ASan 门禁） |
+| 基准修正与二进制帧模糊测试 | §4.6 | **已落地** | Code Cache 改冷 Isolate 对比（**2.88 ms vs 5.43 ms，1.89×**）、Snapshot 改重型 bootstrap（**4.06 ms vs 4.88 ms**）、500 轮随机 + 边界畸形帧模糊测试 |
+| 跨平台 CI 与堆观测 | U9 / U10 / §4.7 | **已落地（CI 待云端实跑）** | `.github/workflows/ci.yml`（`linux-x64` 含 LSan、`darwin-arm64`、`win32-x64` MSVC ASan）与 `Isolate::heap_statistics()` |
+| 强类型宿主回调 | U8 / §4.8 | **已落地** | `Context::register_value_fn`（配合 `V8Buffer` 零拷贝）与 `Context::{undefined,null,new_bool,new_number,new_string}` |
+| 快照安全边界 & ID 回绕防护 | U6 / U7 | **已落地** | 文档与 docstring 明确 FNV-1a 非密码学签名及单线程契约；`alloc_next_id` / `alloc_esm_resolver_slot` 安全跳过占用 ID 与 `INT32_MAX` 回绕 |
+
+---
+
+## 7. 二轮对抗审查（ADR-007 复审与修复记录）
+
+在 ADR-007 实现后引入独立对抗审计子智能体执行两轮全量审查，发现并全部闭环以下问题：
+
+| 级别 | 编号 | 发现问题 | 修复方案 |
+| :--- | :--- | :--- | :--- |
+| 严重 | C1 | `v8_host_callback_trampoline` / `write_error_frame` / `create_snapshot` 的 `size_t -> int32_t` 截断堆溢出 | 增加 `256 MiB` 宿主参数帧上限与减法溢出检查；错误帧字段上限 `16 MiB`；快照总长防 `INT32_MAX` 溢出 |
+| 严重 | C2 | 跨线程 `terminate_execution` 与 `isolate_dispose` 竞争 `MbtIsolateHandle` 导致 UAF | 引入 64 路条带锁 `g_isolate_handle_locks` 保护句柄释放与 `retain` 交接 |
+| 严重 | C3 | `@process.run` 默认接受非零退出码，导致 `run_asan.mbtx` / `cxx_stub.mbtx` / `fetch_v8.mbtx` 静默吞错 | 所有脚本显式校验 `res.exit_code != 0` 并 `fail(...)` |
+| 高 | H1 | `eval_*` 在格式化异常前停掉看门狗，恶意 `get name()` / `Error.prepareStackTrace` 可绕过 `timeout_ms` | 保持 `EvalGuard` 存活至 `write_try_catch_error` 结束；仅对 `IsNativeError()` 读取真实属性并在每步后复检终止状态 |
+| 高 | H2 | 定时器桥 JS 实现依赖 `Function.prototype.call`，被原型污染后可泄露私有 `timers` 并在清理期挂死 | 彻底迁至纯 C++ `MbtTimerEntry` 表 + 原生 `FunctionTemplate` + `isolate->EnqueueMicrotask`，`clear_timers` 零 JS 执行 |
+| 高 | H3 | 对借用 `Context` 视图调用 `dispose()` 会错误销毁主拥有 `Context` 并清空全局注册表 | `mbt_v8_{isolate,context}_dispose` 按 `is_owner` 分支并以 `disposed.exchange(true)` 保证单次清理，移除 MoonBit 侧冗余清理 |
+| 高 | H4 | 首次 `register_*` 失败回滚时误删仍存活 `Context` 的 `active_context_ids` / `context_async_locks` | 拆分 `host_cleanup_empty_slots` 仅清理空槽位表，不触碰活跃 ID 与异步互斥锁 |
+| 高 | H5 | `V8Buffer::attach_global` 对 `SharedArrayBuffer` 或缩容过偏移的 Resizable `ArrayBuffer` 触发 V8 `CHECK` abort | 区分 `IsShared()` 走 `v8::SharedArrayBuffer::New`，拦截 `byte_offset > store_len`，补充 `get/set_byte` 空指针检查 |
+| 高 | H6 | 定时器回调内同轮 `setInterval` + `clearInterval` 导致清理丢失产生僵尸间隔空转 | 合并为单一因果有序队列 `Array[TimerEvent]`，单点按序排空 |
+| 高 | H7 | Windows CI 在 `shell: bash` 下调用 GNU `tar` 无法解压 `.7z` | `fetch_v8.mbtx` 在 Windows 显式调用 `C:\Windows\System32\tar.exe`（bsdtar） |
+| 中 | M1–M3, M5 | 9 处入口缺 `EvalGuard`、微任务 OOM 被吞、嵌套内层超时污染外层、ESM `toJSON` 异常被吞、异步 API 缺 `timeout_ms` | 全入口补齐 `EvalGuard`；新增可失败 `mbt_v8_context_perform_microtask_checkpoint`；每帧 `EvalGuard` 独立追踪 `local_timeout`（含 N3 竞态重申）；ESM 传播 `toJSON` 异常；`eval_js_async`/`eval_esm_async` 补全 `timeout_ms?` 预算控制（含 N2 防 slot 泄漏） |
+| 低 | L1–L4, N1–N3 | Linux/macOS SHA-256 未固定、ESM 边键 NUL 歧义与解析循环超时检查、Unix `cc`/`run_asan.mbtx` 注入语法（N1）、`eval_esm_async` 超时 slot 泄漏（N2）、看门狗嵌套退出竞态（N3）、`.stack` getter 保护 | 固定全 4 平台 SHA-256 摘要（L1）；边键改长度前缀、循环每步查终止；Unix `"cc"` 改 `"clang"` 并修复 `inject_unix_asan`（N1）；`eval_esm_start_with_resolver` 独立 `defer` 回收（N2）；引入 `MbtIsolateCore::termination_mu` 彻底线性化看门狗与终止取消（N3）；新增 4,096 定时器上限（置于 `NumberValue` 之后防 `valueOf` 重入绕过）、事件合并与已释放 `Context`/`Isolate` 零 `context_async_locks` 泄漏校验 |
+
+> **最终门禁实测**：Windows x64 MSVC 14.44 下 `moon fmt --check`、`moon info`、`moon check --deny-warn --target native`、Debug、Release、MSVC ASan（`MOONBIT_ALLOCATOR=system` + `moonx scripts/run_asan.mbtx`）全部 **`52/52` 通过，0 警告、0 泄漏、0 ASan 报错**；经独立对抗审计子智能体三轮复审确认 **0 剩余严重/高/中/低危可操作漏洞**。

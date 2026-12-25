@@ -25,6 +25,8 @@ pub(all) suberror V8Error {
   )
   TypeScriptError(message~ : String, line~ : Int32, column~ : Int32)
   InternalError(message~ : String)
+  ExecutionTerminated(message~ : String)
+  OutOfMemory(message~ : String)
 }
 
 ///|
@@ -57,6 +59,9 @@ pub impl Show for V8Error with fn output(self, logger) {
     TypeScriptError(message~, line~, column~) =>
       logger.write_string("TypeScriptError(\{line}:\{column}): \{message}")
     InternalError(message~) => logger.write_string("InternalError: \{message}")
+    ExecutionTerminated(message~) =>
+      logger.write_string("ExecutionTerminated: \{message}")
+    OutOfMemory(message~) => logger.write_string("OutOfMemory: \{message}")
   }
 }
 
@@ -66,6 +71,13 @@ fn read_u32_le(data : Bytes, offset : Int32) -> UInt32 {
   (data[offset + 1].to_uint() << 8) |
   (data[offset + 2].to_uint() << 16) |
   (data[offset + 3].to_uint() << 24)
+}
+
+///|
+fn read_u64_le(data : Bytes, offset : Int32) -> UInt64 {
+  let lo = read_u32_le(data, offset).to_uint64()
+  let hi = read_u32_le(data, offset + 4).to_uint64()
+  lo | (hi << 32)
 }
 
 ///|
@@ -103,6 +115,21 @@ fn v8_error_from_status(status : Int32, frame : Bytes) -> V8Error {
     5 => CodeCacheRejected(message~)
     6 => ModuleError(message~, stack~, line~, column~)
     8 => TypeScriptError(message~, line~, column~)
+    9 => ExecutionTerminated(message~)
+    10 => OutOfMemory(message~)
     _ => InternalError(message~)
+  }
+}
+
+///|
+fn validate_timeout_ms(timeout_ms : Int32?) -> Int32 raise V8Error {
+  match timeout_ms {
+    None => 0
+    Some(ms) =>
+      if ms <= 0 {
+        raise InvalidArgument(message="timeout_ms must be > 0")
+      } else {
+        ms
+      }
   }
 }

@@ -15,9 +15,10 @@ pub fn Context::eval_ts_utf8(
   self : Context,
   code : Bytes,
   filename~ : String = "<eval>.ts",
+  timeout_ms? : Int32,
 ) -> Bytes raise V8Error {
   let js_utf8 = strip_ts_utf8_or_raise(code)
-  self.eval_js_utf8(js_utf8, filename~)
+  self.eval_js_utf8(js_utf8, filename~, timeout_ms?)
 }
 
 ///|
@@ -28,7 +29,12 @@ pub fn Context::eval_ts(
   self : Context,
   code : String,
   filename~ : String = "<eval>.ts",
+  timeout_ms? : Int32,
 ) -> String raise V8Error {
-  let result_utf8 = self.eval_ts_utf8(@utf8.encode(code), filename~)
+  let result_utf8 = self.eval_ts_utf8(
+    @utf8.encode(code),
+    filename~,
+    timeout_ms?,
+  )
   @utf8.decode_lossy(result_utf8)
 }

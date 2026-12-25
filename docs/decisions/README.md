@@ -10,3 +10,5 @@
 | [ADR-004](004-utf8-mvp-to-utf16-direct-fastpath.md) | 跨 FFI 数据编解码演进：MVP 走 UTF-8 `Bytes` + `#borrow`，Phase 4 升级 UTF-16 直通与 `BackingStore` 零拷贝 | Accepted |
 | [ADR-005](005-ts-strip-integration-and-code-cache.md) | 可选集成 `unmbt/ts-strip` 支持 `.ts` / ESM 与 V8 Code Cache / Heap Snapshot 边界约定 | Accepted |
 | [ADR-006](006-mbtx-automation-and-msvc-cxx-adapter.md) | 纯 MoonBit `.mbtx` 自动化脚本替代 `.mjs` 与 Windows MSVC C++20 Stub 适配器 | Accepted |
+| [ADR-007](007-untrusted-sandbox-async-and-modular-shim.md) | 不可信脚本沙箱防护（超时/OOM）、生命周期人体工学、原生整数定时器桥、顶层 `await` ESM 与模块化 C++ Shim | Accepted |
+| [ADR-008](008-official-root-layout-cli-and-test262.md) | 官方根包目录结构、独立原生 CLI、`test262` 工作区成员与三平台打包 CI | Accepted |

@@ -33,7 +33,7 @@
 moon add unmbt/v8
 ```
 
-拉取匹配当前平台的预编译 V8 静态库并自动对齐 `src/moon.pkg`（纯 MoonBit `.mbtx`，零 Node.js 依赖）：
+拉取匹配当前平台的预编译 V8 静态库并自动对齐 `moon.pkg`（纯 MoonBit `.mbtx`，零 Node.js 依赖）：
 
 ```bash
 moonx scripts/fetch_v8.mbtx --configure
@@ -127,14 +127,23 @@ MoonBit 安全高层 API（Isolate / Context / V8Error / ts_strip）
 预编译 libv8_monolith（完整 JIT + Code Cache + Snapshot）
 ```
 
-## 开发与内存安全测试
+## 原生 CLI、Test262 与内存安全测试
 
 ```bash
-moon check --target native
+# 类型检查与全工作区测试（unmbt/v8 + README.mbt.md + unmbt/v8_test262）
+moon check --deny-warn --target native
 moon test --target native
 
-# 启用 AddressSanitizer 运行双 GC 内存压力测试
-ASAN_OPTIONS=detect_leaks=1 moon test --target native tests/memory_stress_test.mbt
+# 构建独立原生 CLI（mbt-v8）并执行 JS / TypeScript / ESM
+moon build --release --target native cmd/main
+moon run --release cmd/main -- --ts -e "const add = (a: number, b: number): number => a + b; add(20, 22)"
+
+# 运行 TC39 Test262 规范一致性套件（详见 test262/README.md）
+moon build --release --target native test262/cmd/main
+moon run --release test262/cmd/main -- language/expressions/addition built-ins/JSON built-ins/Set
+
+# 运行跨平台 AddressSanitizer 内存安全门禁（Linux LSan / macOS Clang / Windows MSVC）
+moonx scripts/run_asan.mbtx
 ```
 
 ## 开源协议

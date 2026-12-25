@@ -1,0 +1,117 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/v8"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn create_snapshot(Bytes) -> Bytes raise V8Error
+
+pub fn init_v8() -> Unit
+
+pub fn v8_version() -> String
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror V8Error {
+  SyntaxError(message~ : String, stack~ : String, line~ : Int32, column~ : Int32)
+  RuntimeError(message~ : String, stack~ : String, line~ : Int32, column~ : Int32)
+  IsolateDisposed(message~ : String)
+  InvalidArgument(message~ : String)
+  CodeCacheRejected(message~ : String)
+  ModuleError(message~ : String, stack~ : String, line~ : Int32, column~ : Int32)
+  TypeScriptError(message~ : String, line~ : Int32, column~ : Int32)
+  InternalError(message~ : String)
+  ExecutionTerminated(message~ : String)
+  OutOfMemory(message~ : String)
+}
+pub impl Show for V8Error
+
+// Types and methods
+type Context
+pub fn Context::dispose(Self) -> Unit
+pub fn Context::eval_esm(Self, String, Bytes, (String, String) -> (String, Bytes) raise V8Error, timeout_ms? : Int32) -> String raise V8Error
+pub async fn Context::eval_esm_async(Self, String, Bytes, (String, String) -> (String, Bytes) raise V8Error, timeout_ms? : Int32) -> String raise V8Error
+pub fn Context::eval_js(Self, String, filename? : String, timeout_ms? : Int32) -> String raise V8Error
+pub async fn Context::eval_js_async(Self, String, filename? : String, timeout_ms? : Int32) -> String raise V8Error
+pub fn Context::eval_js_utf8(Self, Bytes, filename? : String, timeout_ms? : Int32) -> Bytes raise V8Error
+pub fn Context::eval_ts(Self, String, filename? : String, timeout_ms? : Int32) -> String raise V8Error
+pub fn Context::eval_ts_utf8(Self, Bytes, filename? : String, timeout_ms? : Int32) -> Bytes raise V8Error
+pub fn Context::eval_value(Self, String, filename? : String, timeout_ms? : Int32) -> V8Value raise V8Error
+pub fn Context::eval_with_code_cache(Self, Bytes, Bytes, filename? : String, timeout_ms? : Int32) -> String raise V8Error
+pub fn Context::new(Isolate) -> Self raise V8Error
+pub fn Context::new_bool(Self, Bool) -> V8Value raise V8Error
+pub fn Context::new_number(Self, Double) -> V8Value raise V8Error
+pub fn Context::new_string(Self, String) -> V8Value raise V8Error
+pub fn Context::null(Self) -> V8Value raise V8Error
+pub fn Context::register_ctx_fn(Self, String, (Self, Array[String]) -> String raise V8Error) -> Unit raise V8Error
+pub fn Context::register_fn(Self, String, (Array[String]) -> String raise V8Error) -> Unit raise V8Error
+pub fn Context::register_value_fn(Self, String, (Self, Array[V8Value]) -> V8Value raise V8Error) -> Unit raise V8Error
+pub fn Context::undefined(Self) -> V8Value raise V8Error
+pub fn[T] Context::with_new(Isolate, (Self) -> T raise) -> T raise
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HeapStatistics {
+  total_heap_size : UInt64
+  total_heap_size_executable : UInt64
+  total_physical_size : UInt64
+  total_available_size : UInt64
+  used_heap_size : UInt64
+  heap_size_limit : UInt64
+  malloced_memory : UInt64
+  external_memory : UInt64
+  peak_malloced_memory : UInt64
+  number_of_native_contexts : UInt64
+  number_of_detached_contexts : UInt64
+}
+
+type Isolate
+pub fn Isolate::buffer_from_bytes(Self, Bytes) -> V8Buffer raise V8Error
+pub fn Isolate::cancel_terminate_execution(Self) -> Unit
+pub fn Isolate::compile_code_cache(Self, Bytes, eager? : Bool) -> Bytes raise V8Error
+pub fn Isolate::dispose(Self) -> Unit
+pub fn Isolate::heap_statistics(Self) -> HeapStatistics raise V8Error
+pub fn Isolate::new(snapshot? : Bytes, max_heap_mb? : Int32) -> Self raise V8Error
+pub fn Isolate::new_buffer(Self, Int32) -> V8Buffer raise V8Error
+pub fn Isolate::perform_microtask_checkpoint(Self) -> Unit
+pub fn Isolate::terminate_execution(Self) -> Unit
+pub fn[T] Isolate::with_new(snapshot? : Bytes, max_heap_mb? : Int32, (Self) -> T raise) -> T raise
+
+type V8Buffer
+pub fn V8Buffer::attach_global(Self, Context, String) -> Unit raise V8Error
+pub fn V8Buffer::dispose(Self) -> Unit
+pub fn V8Buffer::get(Self, Int32) -> Byte raise V8Error
+pub fn V8Buffer::length(Self) -> Int32
+pub fn V8Buffer::read_bytes(Self, offset? : Int32, length? : Int32) -> Bytes raise V8Error
+pub fn V8Buffer::set(Self, Int32, Byte) -> Unit raise V8Error
+pub fn V8Buffer::write_bytes(Self, Bytes, offset? : Int32) -> Unit raise V8Error
+
+type V8Value
+pub fn V8Value::dispose(Self) -> Unit
+pub fn V8Value::kind(Self) -> V8ValueKind
+pub fn V8Value::to_bool(Self, Context) -> Bool raise V8Error
+pub fn V8Value::to_buffer(Self, Context) -> V8Buffer raise V8Error
+pub fn V8Value::to_bytes(Self, Context) -> Bytes raise V8Error
+pub fn V8Value::to_double(Self, Context) -> Double raise V8Error
+pub fn V8Value::to_json(Self, Context) -> String raise V8Error
+pub fn V8Value::to_string(Self, Context) -> String raise V8Error
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V8ValueKind {
+  Undefined
+  Null
+  Boolean
+  Number
+  BigInt
+  String
+  Symbol
+  Object
+  Array
+  Function
+  Uint8Array
+}
+
+// Type aliases
+
+// Traits

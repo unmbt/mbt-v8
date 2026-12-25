@@ -65,5 +65,8 @@ fn main {
   }
 
   let compiler = @env.get_env_var("MBT_V8_CL").unwrap_or("cl.exe")
-  ignore(@process.run(compiler, cl_args, stdout=Inherit, stderr=Inherit))
+  let res = @process.run(compiler, cl_args, stdout=Inherit, stderr=Inherit)
+  if res.exit_code != 0 {
+    fail("C++ stub compiler exited with code \{res.exit_code}")
+  }
 }

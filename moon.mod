@@ -2,8 +2,6 @@ name = "unmbt/v8"
 
 version = "0.1.0"
 
-source = "src"
-
 readme = "README.md"
 
 repository = "https://github.com/unmbt/mbt-v8"

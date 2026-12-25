@@ -1,0 +1,215 @@
+name: CI (3-OS Build, Native Binaries, TS, Test262 & ASan)
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build, Test & Package (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-24.04
+            exe_ext: ""
+            archive_ext: "tar.gz"
+            asan_options: "detect_leaks=1:fast_unwind_on_malloc=0:halt_on_error=1"
+          - target: darwin-arm64
+            os: macos-15
+            exe_ext: ""
+            archive_ext: "tar.gz"
+            asan_options: "detect_leaks=0:fast_unwind_on_malloc=0:halt_on_error=1"
+          - target: win32-x64
+            os: windows-2022
+            exe_ext: ".exe"
+            archive_ext: "zip"
+            asan_options: "detect_leaks=0:halt_on_error=1"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install MoonBit toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          "$env:USERPROFILE\.moon\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Setup MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache prebuilt V8 archive
+        uses: actions/cache@v4
+        with:
+          path: .v8-cache
+          key: v8-13.1.201.22-${{ matrix.target }}
+
+      - name: Fetch prebuilt V8 monolith & configure moon.pkg
+        shell: bash
+        run: |
+          moon update
+          moonx scripts/fetch_v8.mbtx --configure
+          moonx scripts/touch_entry.mbtx
+
+      - name: Format, check, and unit tests (Debug & Release)
+        shell: bash
+        run: |
+          moon fmt --check
+          moon check --deny-warn --target native
+          moon test --target native -v
+          moon test --target native --release -v
+
+      - name: Build native release binaries (mbt-v8 & mbt-v8-test262)
+        shell: bash
+        run: |
+          moon build --release --target native cmd/main
+          moon build --release --target native test262/cmd/main
+          mkdir -p "dist/${{ matrix.target }}"
+          cp "_build/native/release/build/unmbt/v8/cmd/main/main${{ matrix.exe_ext }}" \
+             "dist/${{ matrix.target }}/mbt-v8${{ matrix.exe_ext }}"
+          cp "_build/native/release/build/unmbt/v8_test262/cmd/main/main${{ matrix.exe_ext }}" \
+             "dist/${{ matrix.target }}/mbt-v8-test262${{ matrix.exe_ext }}"
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            chmod +x "dist/${{ matrix.target }}/mbt-v8" "dist/${{ matrix.target }}/mbt-v8-test262"
+          fi
+
+      - name: Package native binaries (Unix tar.gz)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          tar -czf "dist/mbt-v8-${{ matrix.target }}.tar.gz" -C "dist/${{ matrix.target }}" .
+
+      - name: Package native binaries (Windows zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/${{ matrix.target }}/*" -DestinationPath "dist/mbt-v8-${{ matrix.target }}.zip" -Force
+
+      - name: Upload packaged native binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: mbt-v8-${{ matrix.target }}
+          path: dist/mbt-v8-${{ matrix.target }}.${{ matrix.archive_ext }}
+
+      - name: Run JS, TypeScript & ESM smoke tests on packaged binary
+        shell: bash
+        run: |
+          moonx scripts/ci_ts_smoke.mbtx "dist/${{ matrix.target }}/mbt-v8${{ matrix.exe_ext }}"
+
+      - name: Run TC39 Test262 conformance subset on packaged binary
+        shell: bash
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/tc39/test262.git target/test262
+          git -C target/test262 sparse-checkout set \
+            harness \
+            test/language/expressions/addition \
+            test/language/statements/for-of \
+            test/built-ins/JSON \
+            test/built-ins/Set \
+            test/built-ins/Promise \
+            test/built-ins/ArrayBuffer \
+            test/language/module-code
+          "dist/${{ matrix.target }}/mbt-v8-test262${{ matrix.exe_ext }}" \
+            --test262 target/test262 \
+            language/expressions/addition \
+            language/statements/for-of \
+            built-ins/JSON \
+            built-ins/Set \
+            built-ins/Promise \
+            built-ins/ArrayBuffer \
+            language/module-code
+
+      - name: Run AddressSanitizer memory safety gate
+        shell: bash
+        env:
+          ASAN_OPTIONS: ${{ matrix.asan_options }}
+        run: |
+          moonx scripts/run_asan.mbtx
+
+  test262-full:
+    name: Full TC39 Test262 Suite (${{ matrix.target }})
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-24.04
+            exe_ext: ""
+          - target: darwin-arm64
+            os: macos-15
+            exe_ext: ""
+          - target: win32-x64
+            os: windows-2022
+            exe_ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install MoonBit toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          "$env:USERPROFILE\.moon\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Setup MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache prebuilt V8 archive
+        uses: actions/cache@v4
+        with:
+          path: .v8-cache
+          key: v8-13.1.201.22-${{ matrix.target }}
+
+      - name: Fetch prebuilt V8 & build test262 runner
+        shell: bash
+        run: |
+          moon update
+          moonx scripts/fetch_v8.mbtx --configure
+          moonx scripts/touch_entry.mbtx
+          moon build --release --target native test262/cmd/main
+
+      - name: Clone full tc39/test262
+        shell: bash
+        run: git clone --depth 1 https://github.com/tc39/test262.git target/test262
+
+      - name: Run full TC39 Test262 suite
+        shell: bash
+        run: |
+          "_build/native/release/build/unmbt/v8_test262/cmd/main/main${{ matrix.exe_ext }}" \
+            --test262 target/test262 --max-failures 200 | tee "test262-report-${{ matrix.target }}.txt"
+
+      - name: Upload Test262 report
+        uses: actions/upload-artifact@v4
+        with:
+          name: test262-report-${{ matrix.target }}
+          path: test262-report-${{ matrix.target }}.txt

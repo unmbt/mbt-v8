@@ -1,0 +1,436 @@
+#include "shim_internal.h"
+
+namespace mbt_v8 {
+
+namespace {
+
+struct ActiveHostCallFrame {
+  MbtContextCore *ctx_core = nullptr;
+  const v8::FunctionCallbackInfo<v8::Value> *value_info = nullptr;
+  v8::Global<v8::Value> return_val;
+  std::string return_err;
+  bool has_return = false;
+  bool has_error = false;
+};
+
+thread_local ActiveHostCallFrame *g_active_host_frame = nullptr;
+
+struct HostFrameGuard {
+  ActiveHostCallFrame *prev;
+  ActiveHostCallFrame *curr;
+  explicit HostFrameGuard(ActiveHostCallFrame *frame)
+      : prev(g_active_host_frame), curr(frame) {
+    g_active_host_frame = frame;
+  }
+  ~HostFrameGuard() {
+    if (curr != nullptr) {
+      curr->return_val.Reset();
+    }
+    g_active_host_frame = prev;
+  }
+};
+
+// V8 string-based host function callback trampoline (register_fn / register_ctx_fn).
+// Args frame: [argc: uint32 LE] followed by argc * ([len: uint32 LE][utf8 bytes])
+// Reply frame: [0x00][utf8 result] for Ok, [0x01][utf8 error message] for Err
+void v8_host_callback_trampoline(
+    const v8::FunctionCallbackInfo<v8::Value> &info) {
+  v8::Isolate *isolate = info.GetIsolate();
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+
+  auto *core = static_cast<MbtIsolateCore *>(isolate->GetData(0));
+  if (core == nullptr || core->disposed.load(std::memory_order_acquire)) {
+    isolate->ThrowException(v8::Exception::Error(
+        v8::String::NewFromUtf8Literal(isolate, "Isolate has been disposed")));
+    return;
+  }
+
+  mbt_v8_host_dispatch_fn dispatcher =
+      g_host_dispatcher.load(std::memory_order_acquire);
+  if (dispatcher == nullptr) {
+    isolate->ThrowException(v8::Exception::Error(
+        v8::String::NewFromUtf8Literal(isolate, "Host dispatcher not initialized")));
+    return;
+  }
+
+  int32_t context_id = -1;
+  int32_t slot_id = -1;
+  if (info.Data()->IsBigInt()) {
+    bool lossless = false;
+    const uint64_t packed = info.Data().As<v8::BigInt>()->Uint64Value(&lossless);
+    context_id = static_cast<int32_t>(packed >> 32);
+    slot_id = static_cast<int32_t>(packed & 0xFFFFFFFFULL);
+  }
+  const int argc = info.Length();
+
+  std::vector<std::string> encoded_args;
+  encoded_args.reserve(static_cast<size_t>(argc));
+  size_t total_len = 4u;  // argc uint32 LE
+  constexpr size_t kMaxHostArgsFrameBytes = 256u * 1024u * 1024u;  // C1 fix
+  for (int i = 0; i < argc; ++i) {
+    v8::Local<v8::String> arg_str;
+    if (!info[i]->ToString(context).ToLocal(&arg_str)) {
+      return;
+    }
+    v8::String::Utf8Value utf8(isolate, arg_str);
+    const char *raw = *utf8 != nullptr ? *utf8 : "";
+    const size_t len = utf8.length() >= 0 ? static_cast<size_t>(utf8.length()) : 0u;
+    if (len > kMaxHostArgsFrameBytes ||
+        total_len > kMaxHostArgsFrameBytes - 4u - len) {
+      isolate->ThrowException(v8::Exception::RangeError(
+          v8::String::NewFromUtf8Literal(
+              isolate, "Host callback arguments exceed maximum frame size")));
+      return;
+    }
+    encoded_args.emplace_back(raw, len);
+    total_len += 4u + len;
+  }
+
+  moonbit_bytes_t args_bytes =
+      moonbit_make_bytes(static_cast<int32_t>(total_len), 0);
+  write_u32_le(args_bytes, static_cast<uint32_t>(argc));
+  size_t cursor = 4u;
+  for (const std::string &s : encoded_args) {
+    write_u32_le(args_bytes + cursor, static_cast<uint32_t>(s.size()));
+    cursor += 4u;
+    if (!s.empty()) {
+      std::memcpy(args_bytes + cursor, s.data(), s.size());
+      cursor += s.size();
+    }
+  }
+
+  MbtContextCore *ctx_core = lookup_and_retain_context(core, context_id);
+  ActiveHostCallFrame frame;
+  frame.ctx_core = ctx_core;
+  moonbit_bytes_t reply = nullptr;
+  {
+    HostFrameGuard frame_guard(&frame);
+    // MoonBit's native calling convention borrows function parameters (caller owns
+    // args_bytes and must decref after return). Reply is returned with RC=1 (owned by C++).
+    reply = dispatcher(context_id, slot_id, args_bytes);
+  }
+  if (ctx_core != nullptr) {
+    ctx_core->release();
+  }
+  moonbit_decref(args_bytes);
+
+  if (isolate->IsExecutionTerminating() ||
+      core->terminate_requested.load(std::memory_order_acquire)) {
+    if (reply != nullptr) {
+      moonbit_decref(reply);
+    }
+    return;
+  }
+  if (reply == nullptr) {
+    isolate->ThrowException(v8::Exception::Error(
+        v8::String::NewFromUtf8Literal(isolate, "Host callback returned null")));
+    return;
+  }
+
+  const int32_t reply_len = Moonbit_array_length(reply);
+  const uint8_t tag = reply_len > 0 ? reply[0] : 1u;
+  std::string payload;
+  if (reply_len > 1) {
+    payload.assign(reinterpret_cast<const char *>(reply + 1),
+                   static_cast<size_t>(reply_len - 1));
+  }
+  moonbit_decref(reply);
+
+  v8::Local<v8::String> payload_str;
+  if (!v8::String::NewFromUtf8(
+           isolate, payload.data(), v8::NewStringType::kNormal,
+           static_cast<int>(payload.size()))
+           .ToLocal(&payload_str)) {
+    isolate->ThrowException(v8::Exception::Error(
+        v8::String::NewFromUtf8Literal(isolate, "Failed to decode host reply")));
+    return;
+  }
+
+  if (tag == 0u) {
+    info.GetReturnValue().Set(payload_str);
+  } else {
+    isolate->ThrowException(v8::Exception::Error(payload_str));
+  }
+}
+
+// Strongly-typed V8Value host callback trampoline (register_value_fn).
+// Passes only 3 primitive Int32s to MoonBit FuncRef; args & return V8Value
+// are exchanged via thread_local ActiveHostCallFrame without stringification.
+void v8_value_host_callback_trampoline(
+    const v8::FunctionCallbackInfo<v8::Value> &info) {
+  v8::Isolate *isolate = info.GetIsolate();
+  v8::HandleScope handle_scope(isolate);
+
+  auto *core = static_cast<MbtIsolateCore *>(isolate->GetData(0));
+  if (core == nullptr || core->disposed.load(std::memory_order_acquire)) {
+    isolate->ThrowException(v8::Exception::Error(
+        v8::String::NewFromUtf8Literal(isolate, "Isolate has been disposed")));
+    return;
+  }
+
+  mbt_v8_value_host_dispatch_fn dispatcher =
+      g_value_host_dispatcher.load(std::memory_order_acquire);
+  if (dispatcher == nullptr) {
+    isolate->ThrowException(v8::Exception::Error(
+        v8::String::NewFromUtf8Literal(
+            isolate, "Value host dispatcher not initialized")));
+    return;
+  }
+
+  int32_t context_id = -1;
+  int32_t slot_id = -1;
+  if (info.Data()->IsBigInt()) {
+    bool lossless = false;
+    const uint64_t packed = info.Data().As<v8::BigInt>()->Uint64Value(&lossless);
+    context_id = static_cast<int32_t>(packed >> 32);
+    slot_id = static_cast<int32_t>(packed & 0xFFFFFFFFULL);
+  }
+
+  MbtContextCore *ctx_core = lookup_and_retain_context(core, context_id);
+  if (ctx_core == nullptr) {
+    isolate->ThrowException(v8::Exception::Error(
+        v8::String::NewFromUtf8Literal(isolate, "Context has been disposed")));
+    return;
+  }
+
+  ActiveHostCallFrame frame;
+  frame.ctx_core = ctx_core;
+  frame.value_info = &info;
+  {
+    HostFrameGuard frame_guard(&frame);
+    dispatcher(context_id, slot_id, info.Length());
+
+    if (!isolate->IsExecutionTerminating() &&
+        !core->terminate_requested.load(std::memory_order_acquire)) {
+      if (frame.has_error) {
+        v8::Local<v8::String> err_str;
+        if (v8::String::NewFromUtf8(
+                isolate, frame.return_err.data(), v8::NewStringType::kNormal,
+                static_cast<int>(frame.return_err.size()))
+                .ToLocal(&err_str)) {
+          isolate->ThrowException(v8::Exception::Error(err_str));
+        } else {
+          isolate->ThrowException(v8::Exception::Error(
+              v8::String::NewFromUtf8Literal(isolate, "Host callback error")));
+        }
+      } else if (frame.has_return && !frame.return_val.IsEmpty()) {
+        info.GetReturnValue().Set(frame.return_val.Get(isolate));
+      } else {
+        info.GetReturnValue().SetUndefined();
+      }
+    }
+  }
+  ctx_core->release();
+}
+
+int32_t register_host_fn_impl(
+    void *context_handle,
+    moonbit_bytes_t name_utf8,
+    int32_t slot_id,
+    v8::FunctionCallback cb,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  if (!validate_context_handle(context_handle, &ctx_core, out_err)) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Locker locker(isolate);
+  v8::Isolate::Scope isolate_scope(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch try_catch(isolate);
+  EvalGuard eval_guard(core, 0);
+
+  const int32_t name_len =
+      name_utf8 != nullptr ? Moonbit_array_length(name_utf8) : 0;
+  if (name_len <= 0) {
+    write_error_frame(out_err, -1, -1, "Host function name must not be empty", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+
+  v8::Local<v8::String> fn_name;
+  if (!v8::String::NewFromUtf8(
+           isolate, reinterpret_cast<const char *>(name_utf8),
+           v8::NewStringType::kNormal, name_len)
+           .ToLocal(&fn_name)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_INVALID_ARG, out_err);
+  }
+
+  const uint64_t packed =
+      (static_cast<uint64_t>(static_cast<uint32_t>(ctx_core->context_id)) << 32) |
+      static_cast<uint64_t>(static_cast<uint32_t>(slot_id));
+  v8::Local<v8::BigInt> slot_val = v8::BigInt::NewFromUnsigned(isolate, packed);
+  v8::Local<v8::FunctionTemplate> tmpl =
+      v8::FunctionTemplate::New(isolate, cb, slot_val);
+  v8::Local<v8::Function> fn;
+  if (!tmpl->GetFunction(context).ToLocal(&fn)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_RUNTIME, out_err);
+  }
+  fn->SetName(fn_name);
+
+  bool ok = false;
+  if (!context->Global()->Set(context, fn_name, fn).To(&ok) || !ok) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_RUNTIME, out_err);
+  }
+  return MBT_V8_OK;
+}
+
+}  // namespace
+
+}  // namespace mbt_v8
+
+using namespace mbt_v8;
+
+extern "C" {
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_set_host_dispatcher(mbt_v8_host_dispatch_fn dispatcher) {
+  g_host_dispatcher.store(dispatcher, std::memory_order_release);
+}
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_set_value_host_dispatcher(mbt_v8_value_host_dispatch_fn dispatcher) {
+  g_value_host_dispatcher.store(dispatcher, std::memory_order_release);
+}
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_set_isolate_cleanup(mbt_v8_isolate_cleanup_fn cleanup) {
+  g_isolate_cleanup.store(cleanup, std::memory_order_release);
+}
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_set_context_cleanup(mbt_v8_context_cleanup_fn cleanup) {
+  g_context_cleanup.store(cleanup, std::memory_order_release);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_register_fn(
+    void *context_handle,
+    moonbit_bytes_t name_utf8,
+    int32_t slot_id,
+    moonbit_bytes_t *out_err) {
+  return register_host_fn_impl(
+      context_handle, name_utf8, slot_id, v8_host_callback_trampoline, out_err);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_register_value_fn(
+    void *context_handle,
+    moonbit_bytes_t name_utf8,
+    int32_t slot_id,
+    moonbit_bytes_t *out_err) {
+  return register_host_fn_impl(
+      context_handle, name_utf8, slot_id, v8_value_host_callback_trampoline, out_err);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_host_current_context(
+    void **out_isolate,
+    void **out_context,
+    int32_t *out_isolate_id,
+    int32_t *out_context_id) {
+  ActiveHostCallFrame *frame = g_active_host_frame;
+  if (frame == nullptr || frame->ctx_core == nullptr ||
+      frame->ctx_core->iso_core == nullptr) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+  MbtContextCore *ctx_core = frame->ctx_core;
+  MbtIsolateCore *iso_core = ctx_core->iso_core;
+
+  iso_core->retain();
+  auto *iso_h = static_cast<MbtIsolateHandle *>(
+      moonbit_make_external_object(mbt_isolate_finalizer, sizeof(MbtIsolateHandle)));
+  iso_h->core = iso_core;
+  iso_h->is_owner = false;
+  iso_h->released = false;
+
+  ctx_core->retain();
+  auto *ctx_h = static_cast<MbtContextHandle *>(
+      moonbit_make_external_object(mbt_context_finalizer, sizeof(MbtContextHandle)));
+  ctx_h->ctx_core = ctx_core;
+  ctx_h->is_owner = false;
+  ctx_h->released = false;
+
+  replace_obj_ref(out_isolate, iso_h);
+  replace_obj_ref(out_context, ctx_h);
+  if (out_isolate_id != nullptr) {
+    *out_isolate_id = iso_core->isolate_id;
+  }
+  if (out_context_id != nullptr) {
+    *out_context_id = ctx_core->context_id;
+  }
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_host_get_arg_value(int32_t index, void **out_value) {
+  ActiveHostCallFrame *frame = g_active_host_frame;
+  if (frame == nullptr || frame->ctx_core == nullptr ||
+      frame->ctx_core->iso_core == nullptr || frame->value_info == nullptr) {
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  if (index < 0 || index >= frame->value_info->Length()) {
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  MbtIsolateCore *core = frame->ctx_core->iso_core;
+  v8::Isolate *isolate = core->isolate;
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Value> arg = (*frame->value_info)[index];
+  int32_t tag = classify_v8_value(arg);
+  auto *global_val = new v8::Global<v8::Value>(isolate, arg);
+  replace_obj_ref(out_value, make_value_handle(core, global_val, tag));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_host_set_return_value(void *value_handle) {
+  ActiveHostCallFrame *frame = g_active_host_frame;
+  if (frame == nullptr || frame->ctx_core == nullptr ||
+      frame->ctx_core->iso_core == nullptr) {
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  auto *val_h = static_cast<MbtValueHandle *>(value_handle);
+  if (val_h == nullptr || val_h->released || val_h->core == nullptr ||
+      val_h->global_val == nullptr || val_h->global_val->IsEmpty()) {
+    frame->has_error = true;
+    frame->return_err = "Host callback returned a disposed V8Value";
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+  if (val_h->core != frame->ctx_core->iso_core) {
+    frame->has_error = true;
+    frame->return_err = "Host callback returned a V8Value from a different Isolate";
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  v8::Isolate *isolate = frame->ctx_core->iso_core->isolate;
+  v8::HandleScope handle_scope(isolate);
+  frame->return_val.Reset(isolate, val_h->global_val->Get(isolate));
+  frame->has_return = true;
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_host_set_return_error(moonbit_bytes_t err_utf8) {
+  ActiveHostCallFrame *frame = g_active_host_frame;
+  if (frame == nullptr) {
+    return;
+  }
+  const int32_t len = err_utf8 != nullptr ? Moonbit_array_length(err_utf8) : 0;
+  frame->has_error = true;
+  if (len > 0) {
+    frame->return_err.assign(reinterpret_cast<const char *>(err_utf8),
+                             static_cast<size_t>(len));
+  } else {
+    frame->return_err = "Host callback error";
+  }
+}
+
+}  // extern "C"

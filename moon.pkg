@@ -1,7 +1,6 @@
 import {
   "moonbitlang/core/async",
   "moonbitlang/core/encoding/utf8",
-  "moonbitlang/core/string",
   "unmbt/ts-strip" @ts_strip,
 }
 

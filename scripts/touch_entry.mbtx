@@ -1,0 +1,59 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+}
+----
+
+///|
+/// Compute a deterministic 64-bit FNV-1a fingerprint over all C/C++ files in `csrc/`.
+/// Rewrites `src/v8_shim_entry.cc` ONLY when the fingerprint changes, forcing `moon`'s
+/// incremental native-stub tracker to recompile `v8_shim_entry.cc` whenever any
+/// modular `csrc/*.h` or `csrc/*.cc` file is edited.
+fn fnv1a_update(hash : UInt64, data : Bytes) -> UInt64 {
+  let mut h = hash
+  for i in 0..<data.length() {
+    h = h ^ data[i].to_uint64()
+    h = h * 1099511628211UL
+  }
+  h
+}
+
+///|
+fn u64_to_hex(val : UInt64) -> String {
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder(capacity=16)
+  for i in 0..<16 {
+    let shift = (15 - i) * 4
+    let nibble = ((val >> shift) & 0xFUL).to_int()
+    sb.write_char(hex[nibble].to_int().unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+///|
+fn main {
+  let entries = @fs.readdir("csrc")
+  entries.sort()
+  let mut h : UInt64 = 14695981039346656037UL
+  for name in entries {
+    if name.has_suffix(".h") || name.has_suffix(".cc") || name.has_suffix(".c") {
+      let path = "csrc/" + name
+      let bytes = @fs.read_binary(path)
+      h = fnv1a_update(h, bytes)
+    }
+  }
+  let fp = u64_to_hex(h)
+  let entry_path = "v8_shim_entry.cc"
+  let desired = "// Native stub entry point for `moon.pkg`.\n// csrc-fingerprint: \{fp}\n#include \"csrc/v8_shim.cc\"\n"
+  let current = if @fs.exists(entry_path) {
+    @fs.read_text(entry_path)
+  } else {
+    ""
+  }
+  if current != desired {
+    @fs.write_text(entry_path, desired)
+    println("[touch_entry] Updated \{entry_path} (csrc-fingerprint=\{fp}).")
+  } else {
+    println("[touch_entry] \{entry_path} already up to date (\{fp}).")
+  }
+}

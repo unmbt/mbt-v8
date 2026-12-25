@@ -38,7 +38,9 @@ pub fn Context::eval_with_code_cache(
   source_or_placeholder : Bytes,
   cache : Bytes,
   filename~ : String = "<cached>",
+  timeout_ms? : Int32,
 ) -> String raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   let out_result = Ref(b"")
   let out_err = Ref(b"")
   let status = mbt_v8_context_eval_with_code_cache(
@@ -46,6 +48,7 @@ pub fn Context::eval_with_code_cache(
     source_or_placeholder,
     cache,
     @utf8.encode(filename),
+    t_ms,
     out_result,
     out_err,
   )
@@ -59,8 +62,12 @@ pub fn Context::eval_with_code_cache(
 /// Execute `bootstrap_js` inside a temporary V8 `SnapshotCreator` and serialize
 /// a custom V8 Heap Snapshot blob for fast `Isolate::new(snapshot=...)` cold starts.
 ///
-/// - Note: V8 Heap Snapshots are strictly bound to the exact V8 version, CPU
-///   architecture, and build flags.
+/// - Compatibility note: V8 Heap Snapshots are strictly bound to the exact V8
+///   version, CPU architecture, and build flags.
+/// - Security note: the snapshot envelope uses an FNV-1a checksum to detect
+///   accidental corruption and version mismatches, NOT cryptographic integrity.
+///   Per V8's official contract, snapshots must only be loaded from trusted
+///   sources (or verified with host-layer HMAC / digital signatures).
 pub fn create_snapshot(bootstrap_js : Bytes) -> Bytes raise V8Error {
   init_v8()
   let out_snapshot = Ref(b"")

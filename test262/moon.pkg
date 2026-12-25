@@ -1,0 +1,23 @@
+import {
+  "unmbt/v8",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/encoding/utf8",
+}
+
+import {
+  "moonbitlang/core/async",
+} for "test"
+
+pkgtype(kind: "library")
+
+supported_targets = "native"
+
+options(
+  "allow-experimental-packages": true,
+  link: {
+    "native": {
+      "cc": "cl.exe",
+      "cc-link-flags": "third_party/v8/lib/v8_monolith.lib winmm.lib dbghelp.lib shlwapi.lib advapi32.lib",
+    },
+  },
+)

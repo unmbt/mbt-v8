@@ -13,6 +13,19 @@ let next_esm_resolver_slot : Ref[Int32] = Ref(1)
 let esm_resolver_installed : Ref[Bool] = Ref(false)
 
 ///|
+fn alloc_esm_resolver_slot() -> Int32 {
+  let mut id = next_esm_resolver_slot.val
+  if id <= 0 {
+    id = 1
+  }
+  while esm_resolver_registry.contains(id) {
+    id = if id == 2147483647 { 1 } else { id + 1 }
+  }
+  next_esm_resolver_slot.val = if id == 2147483647 { 1 } else { id + 1 }
+  id
+}
+
+///|
 fn is_ts_specifier(specifier : String) -> Bool {
   specifier.has_suffix(".ts") ||
   specifier.has_suffix(".mts") ||
@@ -86,6 +99,8 @@ fn encode_v8_error_for_esm(err : V8Error) -> Bytes {
       encode_esm_err_reply(6, line, column, message)
     TypeScriptError(message~, line~, column~) =>
       encode_esm_err_reply(8, line, column, message)
+    ExecutionTerminated(message~) => encode_esm_err_reply(9, -1, -1, message)
+    OutOfMemory(message~) => encode_esm_err_reply(10, -1, -1, message)
     InternalError(message~) => encode_esm_err_reply(7, -1, -1, message)
   }
 }
@@ -146,7 +161,9 @@ pub fn Context::eval_esm(
   entry_specifier : String,
   entry_source : Bytes,
   resolve : (String, String) -> (String, Bytes) raise V8Error,
+  timeout_ms? : Int32,
 ) -> String raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   ensure_esm_resolver()
   let entry_js = if is_ts_specifier(entry_specifier) {
     strip_ts_utf8_or_raise(entry_source)
@@ -154,9 +171,9 @@ pub fn Context::eval_esm(
     entry_source
   }
 
-  let slot_id = next_esm_resolver_slot.val
-  next_esm_resolver_slot.val = slot_id + 1
+  let slot_id = alloc_esm_resolver_slot()
   esm_resolver_registry[slot_id] = { resolve, }
+  defer esm_resolver_registry.remove(slot_id)
 
   let out_result = Ref(b"")
   let out_err = Ref(b"")
@@ -165,12 +182,91 @@ pub fn Context::eval_esm(
     @utf8.encode(entry_specifier),
     entry_js,
     slot_id,
+    t_ms,
     out_result,
     out_err,
   )
-  esm_resolver_registry.remove(slot_id)
   if status != 0 {
     raise v8_error_from_status(status, out_err.val)
   }
   @utf8.decode_lossy(out_result.val)
+}
+
+///|
+fn Context::eval_esm_start_with_resolver(
+  self : Context,
+  entry_specifier : String,
+  entry_js : Bytes,
+  resolve : (String, String) -> (String, Bytes) raise V8Error,
+  timeout_ms : Int32,
+) -> (V8Value, V8Value) raise V8Error {
+  let slot_id = alloc_esm_resolver_slot()
+  esm_resolver_registry[slot_id] = { resolve, }
+  defer esm_resolver_registry.remove(slot_id)
+
+  let out_eval = Ref(mbt_v8_value_placeholder())
+  let out_ns = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_context_eval_esm_start(
+    self.raw,
+    @utf8.encode(entry_specifier),
+    entry_js,
+    slot_id,
+    timeout_ms,
+    out_eval,
+    out_ns,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  ({ raw: out_eval.val, }, { raw: out_ns.val, })
+}
+
+///|
+/// Compile, instantiate, and asynchronously evaluate an ECMAScript module graph
+/// (including top-level `await`, `Promise`, `setTimeout`, `setInterval`, and
+/// `.ts` / `.mts` / `.cts` modules) driven by `moonbitlang/core/async`.
+/// Optional `timeout_ms` bounds both synchronous JS turns and async waits.
+pub async fn Context::eval_esm_async(
+  self : Context,
+  entry_specifier : String,
+  entry_source : Bytes,
+  resolve : (String, String) -> (String, Bytes) raise V8Error,
+  timeout_ms? : Int32,
+) -> String raise V8Error {
+  ensure_esm_resolver()
+  let entry_js = if is_ts_specifier(entry_specifier) {
+    strip_ts_utf8_or_raise(entry_source)
+  } else {
+    entry_source
+  }
+
+  self.run_serialized_async(timeout_ms, deadline => {
+    let start_budget = remaining_budget_ms(deadline)
+    let (eval_val, ns_val) = self.eval_esm_start_with_resolver(
+      entry_specifier, entry_js, resolve, start_budget,
+    )
+    defer {
+      eval_val.dispose()
+      ns_val.dispose()
+    }
+
+    self.drive_promise_until_settled(eval_val, deadline)
+
+    let out_str = Ref("")
+    let out_ext_err = Ref(b"")
+    let ext_status = mbt_v8_esm_extract_result_utf16(
+      self.raw,
+      eval_val.raw,
+      ns_val.raw,
+      remaining_budget_ms(deadline),
+      out_str,
+      out_ext_err,
+    )
+    if ext_status != 0 {
+      raise v8_error_from_status(ext_status, out_ext_err.val)
+    }
+    out_str.val
+  })
 }

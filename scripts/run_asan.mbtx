@@ -1,0 +1,159 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+/// Environment-driven AddressSanitizer test runner (Windows MSVC, Linux Clang, macOS Clang).
+/// Temporarily instruments workspace `moon.pkg` files with ASan flags and
+/// deterministically restores originals via cancellation-safe `defer` before exiting.
+///
+/// Usage:
+///   moonx scripts/run_asan.mbtx [extra moon test args...]
+fn prepend_flag_or_insert(
+  pkg : String,
+  key : String,
+  flags : String,
+  anchor : String,
+) -> String {
+  let quoted_key = "\"\{key}\": \""
+  match pkg.find(quoted_key) {
+    Some(pos) => {
+      let insert_at = pos + quoted_key.length()
+      pkg[:insert_at].to_owned() + flags + " " + pkg[insert_at:].to_owned()
+    }
+    None =>
+      match pkg.find(anchor) {
+        Some(pos) => {
+          let end = pos + anchor.length()
+          pkg[:end].to_owned() +
+          "\n      \"\{key}\": \"\{flags}\"," +
+          pkg[end:].to_owned()
+        }
+        None => pkg
+      }
+  }
+}
+
+///|
+fn inject_win_asan(pkg : String) -> String {
+  prepend_flag_or_insert(
+    pkg, "cc-flags", "/Z7 /fsanitize=address", "\"cc\": \"cl.exe\",",
+  )
+}
+
+///|
+fn inject_unix_asan(pkg : String) -> String {
+  let asan_cc = "-fsanitize=address -fno-omit-frame-pointer -g"
+  let mut out = pkg
+  let cc_key = "\"cc-flags\": \""
+  match out.find(cc_key) {
+    Some(pos) => {
+      let insert_at = pos + cc_key.length()
+      out = out[:insert_at].to_owned() + asan_cc + " " + out[insert_at:].to_owned()
+    }
+    None => {
+      let stub_target = "\"stub-cc-flags\": \""
+      let link_target = "\"cc-link-flags\": \""
+      match out.find(stub_target) {
+        Some(pos) =>
+          out = out[:pos].to_owned() +
+            "\"cc-flags\": \"\{asan_cc}\",\n      " +
+            out[pos:].to_owned()
+        None =>
+          if out.find(link_target) is Some(pos) {
+            out = out[:pos].to_owned() +
+              "\"cc-flags\": \"\{asan_cc}\",\n      " +
+              out[pos:].to_owned()
+          }
+      }
+    }
+  }
+  let stub_key = "\"stub-cc-flags\": \""
+  if out.find(stub_key) is Some(pos) {
+    let insert_at = pos + stub_key.length()
+    out = out[:insert_at].to_owned() + asan_cc + " " + out[insert_at:].to_owned()
+  }
+  let link_key = "\"cc-link-flags\": \""
+  if out.find(link_key) is Some(pos) {
+    let insert_at = pos + link_key.length()
+    out = out[:insert_at].to_owned() +
+      "-fsanitize=address " +
+      out[insert_at:].to_owned()
+  }
+  out
+}
+
+///|
+fn main {
+  let is_win = @env.get_env_var("OS") == Some("Windows_NT")
+  let pkg_paths : Array[String] = ["moon.pkg", "test262/moon.pkg"]
+  let originals : Array[(String, String)] = []
+  for path in pkg_paths {
+    if @fs.exists(path) {
+      originals.push((path, @fs.read_text(path)))
+    }
+  }
+  defer @async.protect_from_cancel(() => {
+    for pair in originals {
+      let (path, content) = pair
+      @fs.write_text(path, content)
+    }
+  })
+
+  for pair in originals {
+    let (path, content) = pair
+    let patched = if is_win {
+      inject_win_asan(content)
+    } else {
+      inject_unix_asan(content)
+    }
+    @fs.write_text(path, patched)
+  }
+
+  let touch_res = @process.run(
+    "moonx",
+    ["scripts/touch_entry.mbtx"],
+    stdout=Inherit,
+    stderr=Inherit,
+  )
+  if touch_res.exit_code != 0 {
+    fail("touch_entry.mbtx failed with exit code \{touch_res.exit_code}")
+  }
+
+  let asan_opts = @env.get_env_var("ASAN_OPTIONS").unwrap_or(
+    if is_win {
+      "detect_leaks=0:halt_on_error=1"
+    } else {
+      "detect_leaks=1:fast_unwind_on_malloc=0:halt_on_error=1"
+    },
+  )
+
+  let moon_args : Array[String] = [
+    "test", "--target", "native", "--release", "-v", "--target-dir", "_build-asan",
+  ]
+  let cli_args = @env.args()
+  for i in 1..<cli_args.length() {
+    moon_args.push(cli_args[i])
+  }
+
+  let env_overrides : Map[String, String] = {
+    "MBT_V8_ASAN": "1",
+    "MOONBIT_ALLOCATOR": "system",
+    "ASAN_OPTIONS": asan_opts,
+  }
+  let res = @process.run(
+    "moon",
+    moon_args,
+    extra_env=env_overrides,
+    stdout=Inherit,
+    stderr=Inherit,
+  )
+  if res.exit_code != 0 {
+    fail("ASan test run failed with exit code \{res.exit_code}")
+  }
+}

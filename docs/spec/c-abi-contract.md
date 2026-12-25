@@ -43,6 +43,9 @@ typedef enum {
   MBT_V8_ERR_CODE_CACHE_REJECTED = 5,
   MBT_V8_ERR_MODULE = 6,
   MBT_V8_ERR_INTERNAL = 7,
+  MBT_V8_ERR_TYPESCRIPT = 8,
+  MBT_V8_ERR_TERMINATED = 9,
+  MBT_V8_ERR_OUT_OF_MEMORY = 10,
 } mbt_v8_status_t;
 ```
 
@@ -84,12 +87,26 @@ MOONBIT_FFI_EXPORT
 int32_t mbt_v8_isolate_new(
   int32_t isolate_id,
   moonbit_bytes_t snapshot_or_empty, // borrowed; len==0 表示无快照
+  int32_t max_heap_mb,               // <=0 表示默认无显式上限
   void **out_isolate,                // Ref[RawIsolate]
   moonbit_bytes_t *out_err           // Ref[Bytes]
 );
 
 MOONBIT_FFI_EXPORT
 void mbt_v8_isolate_dispose(void *isolate_handle);
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_isolate_terminate_execution(void *isolate_handle);
+
+MOONBIT_FFI_EXPORT
+void mbt_v8_isolate_cancel_terminate_execution(void *isolate_handle);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_isolate_heap_statistics(
+  void *isolate_handle,
+  moonbit_bytes_t *out_stats_bytes,  // 88 字节（11 * uint64 LE）
+  moonbit_bytes_t *out_err
+);
 
 MOONBIT_FFI_EXPORT
 void *mbt_v8_context_placeholder(void);
@@ -214,19 +231,41 @@ int32_t mbt_v8_context_eval_esm(
 );
 ```
 
-### Phase 4：UTF-16 直通、零拷贝与微任务
+### Phase 4+：UTF-16 直通、零拷贝、微任务、强类型回调、顶层 `await` ESM 与原生定时器桥
 ```c
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_context_eval_utf16(
   void *context_handle,
   moonbit_string_t code_utf16,       // borrowed
   moonbit_string_t filename_utf16,   // borrowed
+  int32_t timeout_ms,                // <=0 表示无超时
   moonbit_string_t *out_result_utf16,
   moonbit_bytes_t *out_err
 );
 
 MOONBIT_FFI_EXPORT
 void mbt_v8_isolate_perform_microtask_checkpoint(void *isolate_handle);
+
+// 强类型 V8Value 宿主回调（3 个 Int32 传参 + thread_local 帧交换）
+typedef void (*mbt_v8_value_host_dispatch_fn)(int32_t context_id, int32_t slot_id, int32_t argc);
+MOONBIT_FFI_EXPORT void mbt_v8_set_value_host_dispatcher(mbt_v8_value_host_dispatch_fn dispatcher);
+MOONBIT_FFI_EXPORT int32_t mbt_v8_context_register_value_fn(void *context_handle, moonbit_bytes_t name_utf8, int32_t slot_id, moonbit_bytes_t *out_err);
+MOONBIT_FFI_EXPORT int32_t mbt_v8_host_current_context(void **out_isolate, void **out_context, int32_t *out_isolate_id, int32_t *out_context_id);
+MOONBIT_FFI_EXPORT int32_t mbt_v8_host_get_arg_value(int32_t index, void **out_value);
+MOONBIT_FFI_EXPORT int32_t mbt_v8_host_set_return_value(void *value_handle);
+MOONBIT_FFI_EXPORT void mbt_v8_host_set_return_error(moonbit_bytes_t err_utf8);
+MOONBIT_FFI_EXPORT int32_t mbt_v8_value_new_primitive(void *context_handle, int32_t kind, int32_t bool_val, double num_val, moonbit_string_t str_val, void **out_value, moonbit_bytes_t *out_err);
+
+// 原生整数通道定时器桥（支持 setTimeout/setInterval，globalThis 零内部属性残留）
+typedef void (*mbt_v8_timer_event_fn)(int32_t context_id, int32_t op, int32_t timer_id, int32_t delay_ms);
+MOONBIT_FFI_EXPORT void mbt_v8_set_timer_callback(mbt_v8_timer_event_fn callback);
+MOONBIT_FFI_EXPORT int32_t mbt_v8_context_install_timer_bridge(void *context_handle, moonbit_bytes_t *out_err);
+MOONBIT_FFI_EXPORT int32_t mbt_v8_context_fire_timer(void *context_handle, int32_t timer_id, moonbit_bytes_t *out_err);
+MOONBIT_FFI_EXPORT void mbt_v8_context_clear_timers(void *context_handle);
+
+// 顶层 await ESM 异步求值拆分接口
+MOONBIT_FFI_EXPORT int32_t mbt_v8_context_eval_esm_start(void *context_handle, moonbit_bytes_t entry_specifier_utf8, moonbit_bytes_t entry_source_utf8, int32_t resolver_slot_id, void **out_eval_value, void **out_namespace_value, moonbit_bytes_t *out_err);
+MOONBIT_FFI_EXPORT int32_t mbt_v8_esm_extract_result_utf16(void *context_handle, void *eval_value_handle, void *namespace_value_handle, moonbit_string_t *out_result_utf16, moonbit_bytes_t *out_err);
 ```
 
 ---

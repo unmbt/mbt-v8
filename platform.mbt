@@ -1,10 +1,11 @@
 ///|
 /// Initialize the global V8 Platform singleton (idempotent via `std::call_once`)
-/// and register the host callback trampoline.
+/// and register all host callback, ESM resolver, and native timer trampolines.
 pub fn init_v8() -> Unit {
   mbt_v8_platform_init()
   ensure_host_dispatcher()
   ensure_esm_resolver()
+  ensure_timer_callback()
 }
 
 ///|

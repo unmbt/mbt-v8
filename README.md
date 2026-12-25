@@ -33,7 +33,7 @@ Target: **MoonBit `native` backend only**.
 moon add unmbt/v8
 ```
 
-Fetch the prebuilt V8 static library for your current platform and sync `src/moon.pkg` (pure MoonBit `.mbtx`, zero Node.js dependency):
+Fetch the prebuilt V8 static library for your current platform and sync `moon.pkg` (pure MoonBit `.mbtx`, zero Node.js dependency):
 
 ```bash
 moonx scripts/fetch_v8.mbtx --configure
@@ -127,14 +127,23 @@ Thin C++ Shim (csrc/v8_shim.cc)
 Prebuilt libv8_monolith (Full JIT + Code Cache + Snapshot)
 ```
 
-## Development & Memory Safety Testing
+## CLI Binary, Test262 & Memory Safety Testing
 
 ```bash
-moon check --target native
+# Check & run workspace tests (unmbt/v8 + README.mbt.md + unmbt/v8_test262)
+moon check --deny-warn --target native
 moon test --target native
 
-# Run memory stress tests with AddressSanitizer enabled
-ASAN_OPTIONS=detect_leaks=1 moon test --target native tests/memory_stress_test.mbt
+# Build standalone native CLI (`mbt-v8`) and run JS/TS/ESM
+moon build --release --target native cmd/main
+moon run --release cmd/main -- --ts -e "const add = (a: number, b: number): number => a + b; add(20, 22)"
+
+# Run TC39 Test262 conformance tests (see test262/README.md)
+moon build --release --target native test262/cmd/main
+moon run --release test262/cmd/main -- language/expressions/addition built-ins/JSON built-ins/Set
+
+# Run full AddressSanitizer memory safety gate (Linux LSan / macOS Clang / Windows MSVC)
+moonx scripts/run_asan.mbtx
 ```
 
 ## License
