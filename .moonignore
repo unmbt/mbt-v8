@@ -1,5 +1,6 @@
-# Separate workspace member & TC39 Test262 runner (not part of the published library)
+# Separate workspace members (not part of the published library)
 test262/
+v8-builder/
 moon.work
 
 # Repository-internal engineering docs, ADRs, audit logs, and agent instructions
@@ -19,6 +20,7 @@ target/
 dist/
 third_party/
 .v8-cache/
+.v8-build/
 .mooncakes/
 .repos/
 .DS_Store

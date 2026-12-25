@@ -1,0 +1,14 @@
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+}
+
+pkgtype(kind: "library")
+
+supported_targets = "native"
+
+options(
+  "allow-experimental-packages": true,
+)

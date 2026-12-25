@@ -1,4 +1,5 @@
 members = [
   ".",
   "test262",
+  "v8-builder",
 ]

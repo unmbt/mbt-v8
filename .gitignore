@@ -9,6 +9,7 @@ dist/
 # Downloaded prebuilt V8 static library & headers (managed by scripts/fetch_v8.mbtx)
 third_party/v8/
 .v8-cache/
+.v8-build/
 
 # OS / Editor junk
 .DS_Store

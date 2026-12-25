@@ -1,0 +1,235 @@
+name: Build Prebuilt libv8_monolith (v8-builder)
+
+on:
+  push:
+    branches:
+      - v8-builder
+    paths:
+      - "v8-builder/**"
+      - ".github/workflows/build-v8.yml"
+    tags:
+      - "v8-*"
+  workflow_dispatch:
+    inputs:
+      v8_version:
+        description: "Pinned V8 version tag (default: 15.9.128.73)"
+        required: true
+        default: "15.9.128.73"
+      publish_release:
+        description: "Publish archives and SHA256SUMS.txt to a GitHub Release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-v8-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  DEFAULT_V8_VERSION: "15.9.128.73"
+
+jobs:
+  resolve-version:
+    name: Resolve build parameters
+    runs-on: ubuntu-24.04
+    outputs:
+      v8_version: ${{ steps.meta.outputs.v8_version }}
+      publish_release: ${{ steps.meta.outputs.publish_release }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v8-* ]]; then
+            VER="${GITHUB_REF#refs/tags/v8-}"
+            PUB="true"
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            VER="${{ inputs.v8_version }}"
+            PUB="${{ inputs.publish_release }}"
+            TAG="v8-${VER}"
+          else
+            VER="${DEFAULT_V8_VERSION}"
+            PUB="false"
+            TAG="v8-${VER}"
+          fi
+          echo "v8_version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "publish_release=${PUB}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved V8 version=${VER}, publish_release=${PUB}, tag=${TAG}"
+
+  build:
+    name: Build V8 (${{ matrix.target }})
+    needs: resolve-version
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-24.04
+            archive_ext: tar.gz
+          - target: darwin-arm64
+            os: macos-15
+            archive_ext: tar.gz
+          - target: win32-x64
+            os: windows-2022
+            archive_ext: zip
+    runs-on: ${{ matrix.os }}
+    env:
+      V8_VERSION: ${{ needs.resolve-version.outputs.v8_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on Linux runner
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup
+          df -h
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld pkg-config libglib2.0-dev python3 git curl xz-utils
+
+      - name: Configure git for Chromium checkout
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.filemode false
+          git config --global core.fscache true
+          git config --global core.longpaths true
+
+      - name: Install MoonBit toolchain (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install MoonBit toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          "$env:USERPROFILE\.moon\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Setup MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Verify v8-builder unit tests & preview args.gn
+        shell: bash
+        run: |
+          moon update
+          moon fmt --check v8-builder
+          moon check --deny-warn --target native v8-builder
+          moon test --target native -v v8-builder
+          moon run --target native v8-builder/cmd/main -- print-args \
+            --version "${V8_VERSION}" \
+            --target "${{ matrix.target }}"
+
+      - name: Set short build paths
+        id: paths
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            WORK_DIR="C:/v8b"
+            DEPOT_TOOLS="C:/depot_tools"
+          else
+            WORK_DIR="${RUNNER_TEMP}/v8b"
+            DEPOT_TOOLS="${RUNNER_TEMP}/depot_tools"
+          fi
+          OUT_DIR="dist/v8"
+          STAGE_DIR="${OUT_DIR}/v8-${V8_VERSION}-${{ matrix.target }}"
+          echo "work_dir=${WORK_DIR}" >> "$GITHUB_OUTPUT"
+          echo "depot_tools=${DEPOT_TOOLS}" >> "$GITHUB_OUTPUT"
+          echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
+          echo "stage_dir=${STAGE_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout depot_tools
+        shell: bash
+        run: |
+          rm -rf "${{ steps.paths.outputs.depot_tools }}"
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "${{ steps.paths.outputs.depot_tools }}"
+
+      - name: Fetch, patch, generate GN, compile, and package V8 monolith
+        shell: bash
+        env:
+          DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
+        run: |
+          moon run --target native v8-builder/cmd/main -- all \
+            --version "${V8_VERSION}" \
+            --target "${{ matrix.target }}" \
+            --work-dir "${{ steps.paths.outputs.work_dir }}" \
+            --out-dir "${{ steps.paths.outputs.out_dir }}" \
+            --depot-tools "${{ steps.paths.outputs.depot_tools }}"
+
+      - name: Run C++20 ABI, Intl (embedded ICU), Temporal & Wasm smoke test
+        shell: bash
+        run: |
+          moon run --target native v8-builder/cmd/main -- smoke \
+            --target "${{ matrix.target }}" \
+            --stage-dir "${{ steps.paths.outputs.stage_dir }}"
+
+      - name: Upload built V8 monolith artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: v8-${{ needs.resolve-version.outputs.v8_version }}-${{ matrix.target }}
+          path: |
+            dist/v8/v8-${{ needs.resolve-version.outputs.v8_version }}-${{ matrix.target }}.${{ matrix.archive_ext }}
+            dist/v8/v8-${{ needs.resolve-version.outputs.v8_version }}-${{ matrix.target }}.${{ matrix.archive_ext }}.sha256
+            dist/v8/build_meta-${{ matrix.target }}.json
+            dist/v8/v8-${{ needs.resolve-version.outputs.v8_version }}-${{ matrix.target }}/gn-args.txt
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release (${{ needs.resolve-version.outputs.release_tag }})
+    needs: [resolve-version, build]
+    if: needs.resolve-version.outputs.publish_release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all target artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Assemble SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-artifacts
+          cat *.sha256 | sort > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          rm -f *.sha256
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-version.outputs.release_tag }}
+          VER: ${{ needs.resolve-version.outputs.v8_version }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --clobber
+          else
+            gh release create "$TAG" release-artifacts/* \
+              --title "Prebuilt libv8_monolith ${VER}" \
+              --notes "Prebuilt monolithic V8 ${VER} static libraries built via \`unmbt/v8_builder\` (\`use_custom_libcxx=false\`, embedded ICU \`Intl\`, \`Temporal\`, \`WebAssembly\`)."
+          fi
