@@ -337,6 +337,160 @@ pub async fn step_compile(config : BuildConfig) -> Unit {
 }
 
 ///|
+/// Return true if a directory name under `out/release` belongs to host-only
+/// Rust build tools / proc-macro sysroot rather than target `v8_monolith` deps.
+pub fn is_host_rust_dir(name : String) -> Bool {
+  name.contains("host_build_tools") || name.contains("prebuilt_rustc_sysroot")
+}
+
+///|
+/// Return true if a filename is a target Rust `.rlib` that should be folded
+/// into `libv8_monolith` (excluding test/proc_macro/getopts host-only crates).
+pub fn is_target_rlib_filename(name : String) -> Bool {
+  if !name.has_suffix(".rlib") {
+    return false
+  }
+  if name.has_prefix("libtest") ||
+    name.has_prefix("libproc_macro") ||
+    name.has_prefix("libgetopts") {
+    return false
+  }
+  true
+}
+
+///|
+/// Return true if an extracted archive member is a native object file
+/// (accepts both `.o` — including rustc `*.rcgu.o` on Windows — and `.obj`,
+/// while skipping Rust `lib.rmeta` metadata).
+pub fn is_object_member(name : String) -> Bool {
+  name.has_suffix(".o") || name.has_suffix(".obj")
+}
+
+///|
+async fn collect_target_rlibs(dir : String, out : Array[String]) -> Unit {
+  if !@fs.exists(dir) {
+    return
+  }
+  let entries = @fs.readdir(dir)
+  entries.sort()
+  for entry in entries {
+    let full = join_path(dir, entry)
+    match @fs.kind(full) {
+      Directory =>
+        if !is_host_rust_dir(entry) {
+          collect_target_rlibs(full, out)
+        }
+      Regular => if is_target_rlib_filename(entry) { out.push(full) }
+      _ => ()
+    }
+  }
+}
+
+///|
+async fn resolve_llvm_ar(v8_dir : String, target : Target) -> String {
+  let bundled = join_path(
+    v8_dir,
+    if target.is_windows {
+      "third_party/llvm-build/Release+Asserts/bin/llvm-ar.exe"
+    } else {
+      "third_party/llvm-build/Release+Asserts/bin/llvm-ar"
+    },
+  )
+  if @fs.exists(bundled) {
+    if target.is_windows {
+      to_win_path(bundled)
+    } else {
+      bundled
+    }
+  } else if target.is_windows {
+    "llvm-ar.exe"
+  } else {
+    "llvm-ar"
+  }
+}
+
+///|
+/// Fold Chromium's target Rust `.rlib` object files (`temporal_capi`,
+/// `temporal_rs`, `icu_*`, Rust `core`/`alloc`/`std`) into `stage_lib` so
+/// downstream C++/MoonBit embedders link a single self-contained `libv8_monolith`
+/// with zero Rust toolchain dependency.
+async fn merge_rust_rlibs_into_monolith(
+  v8_dir : String,
+  out_abs : String,
+  stage_lib : String,
+  target : Target,
+  dry_run : Bool,
+) -> Unit {
+  let rlibs : Array[String] = []
+  collect_target_rlibs(join_path(out_abs, "obj"), rlibs)
+  collect_target_rlibs(join_path(out_abs, "local_rustc_sysroot"), rlibs)
+  if rlibs.length() == 0 {
+    println(
+      "[v8-builder] No target .rlib files found under \{out_abs}; skipping Rust merge.",
+    )
+    return
+  }
+  let llvm_ar = resolve_llvm_ar(v8_dir, target)
+  println(
+    "[v8-builder] Folding \{rlibs.length()} target Rust .rlib archives into \{stage_lib} via \{llvm_ar}",
+  )
+  if dry_run {
+    return
+  }
+
+  let merge_root = join_path(out_abs, ".rlib-merge")
+  @fs.remove(merge_root, recursive=true, allow_missing=true)
+  @fs.mkdir(merge_root, recursive=true, allow_existing=true)
+
+  let obj_paths : Array[String] = []
+  for idx in 0..<rlibs.length() {
+    let rlib_path = rlibs[idx]
+    let sub = join_path(merge_root, "r\{idx}")
+    @fs.mkdir(sub, recursive=true, allow_existing=true)
+    let rlib_arg = if target.is_windows {
+      to_win_path(rlib_path)
+    } else {
+      rlib_path
+    }
+    run_checked(llvm_ar, ["x", rlib_arg], cwd=sub)
+    let members = @fs.readdir(sub)
+    members.sort()
+    for m in members {
+      if is_object_member(m) {
+        let src_m = join_path(sub, m)
+        let unique_name = "mbt_rust_\{idx}_\{m}"
+        let dst_m = join_path(sub, unique_name)
+        @fs.rename(src_m, dst_m, replace=true)
+        // Forward slashes work cleanly in llvm-ar @response files on all 3 OSes.
+        obj_paths.push("\"" + dst_m + "\"")
+      }
+    }
+  }
+
+  if obj_paths.length() == 0 {
+    @fs.remove(merge_root, recursive=true, allow_missing=true)
+    fail("Found \{rlibs.length()} .rlib archives but extracted 0 object files")
+  }
+  let rsp_path = join_path(merge_root, "rlib_objs.rsp")
+  @fs.write_text(rsp_path, obj_paths.join("\n") + "\n")
+  println(
+    "[v8-builder] Appending \{obj_paths.length()} Rust object files into \{stage_lib} ...",
+  )
+  let stage_lib_arg = if target.is_windows {
+    to_win_path(stage_lib)
+  } else {
+    stage_lib
+  }
+  let rsp_arg = "@" +
+    (if target.is_windows { to_win_path(rsp_path) } else { rsp_path })
+  run_checked(llvm_ar, ["rcs", stage_lib_arg, rsp_arg])
+  @fs.remove(merge_root, recursive=true, allow_missing=true)
+  println(
+    "[v8-builder] Merged \{obj_paths.length()} Rust objects into monolith OK.",
+  )
+}
+
+///|
 /// Step 5: Stage `include/`, `lib/`, `gn-args.txt`, `build_meta.json`,
 /// package archive (`.tar.gz` or `.zip`), and emit `.sha256` + `SHA256SUMS.txt`.
 pub async fn step_package(config : BuildConfig) -> String {
@@ -369,10 +523,15 @@ pub async fn step_package(config : BuildConfig) -> String {
   @fs.remove(stage_dir, recursive=true, allow_missing=true)
   @fs.mkdir(join_path(stage_dir, "lib"), recursive=true, allow_existing=true)
   copy_tree(inc_src, join_path(stage_dir, "include"))
+  let stage_lib = join_path(join_path(stage_dir, "lib"), config.target.lib_name)
   let lib_bytes = @fs.read_binary(lib_src)
-  @fs.write_binary(
-    join_path(join_path(stage_dir, "lib"), config.target.lib_name),
-    lib_bytes,
+  @fs.write_binary(stage_lib, lib_bytes)
+  merge_rust_rlibs_into_monolith(
+    v8_dir,
+    out_abs,
+    stage_lib,
+    config.target,
+    config.dry_run,
   )
 
   let gn_list_src = join_path(out_abs, "gn-args.txt")
@@ -461,7 +620,7 @@ pub async fn step_smoke(
 
   if target.is_windows {
     let cl_args : Array[String] = [
-      "/nologo", "/std:c++20", "/EHsc", "/MT", "/I", inc_dir,
+      "/nologo", "/std:c++20", "/Zc:__cplusplus", "/EHsc", "/MT", "/I", inc_dir,
     ]
     for d in defines {
       cl_args.push("/D" + d)
@@ -475,6 +634,12 @@ pub async fn step_smoke(
     cl_args.push("dbghelp.lib")
     cl_args.push("shlwapi.lib")
     cl_args.push("advapi32.lib")
+    cl_args.push("bcrypt.lib")
+    cl_args.push("bcryptprimitives.lib")
+    cl_args.push("synchronization.lib")
+    cl_args.push("userenv.lib")
+    cl_args.push("ntdll.lib")
+    cl_args.push("ws2_32.lib")
     run_checked("cl.exe", cl_args, dry_run~)
   } else {
     let cxx = @env.get_env_var("CXX").unwrap_or("clang++")
@@ -490,6 +655,7 @@ pub async fn step_smoke(
       cxx_args.push("-lc++")
     } else {
       cxx_args.push("-lstdc++")
+      cxx_args.push("-latomic")
       cxx_args.push("-lpthread")
       cxx_args.push("-ldl")
       cxx_args.push("-lm")

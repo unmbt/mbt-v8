@@ -199,6 +199,27 @@ test "patch_linux_no_crel_content disables CREL idempotently" {
 }
 
 ///|
+test "rlib filtering excludes host tools, test crates, and rmeta files" {
+  assert_true(
+    @v8_builder.is_host_rust_dir("win_clang_x64_for_rust_host_build_tools"),
+  )
+  assert_true(@v8_builder.is_host_rust_dir("prebuilt_rustc_sysroot"))
+  assert_false(@v8_builder.is_host_rust_dir("local_rustc_sysroot"))
+  assert_false(@v8_builder.is_host_rust_dir("third_party"))
+
+  assert_true(@v8_builder.is_target_rlib_filename("libtemporal_capi_lib.rlib"))
+  assert_true(@v8_builder.is_target_rlib_filename("libcore_core.rlib"))
+  assert_false(@v8_builder.is_target_rlib_filename("libtest.rlib"))
+  assert_false(@v8_builder.is_target_rlib_filename("libproc_macro.rlib"))
+  assert_false(@v8_builder.is_target_rlib_filename("libgetopts.rlib"))
+  assert_false(@v8_builder.is_target_rlib_filename("libtemporal_capi.rmeta"))
+
+  assert_true(@v8_builder.is_object_member("temporal_capi.rcgu.o"))
+  assert_true(@v8_builder.is_object_member("foo.obj"))
+  assert_false(@v8_builder.is_object_member("lib.rmeta"))
+}
+
+///|
 test "render_gclient_spec targets upstream v8.git" {
   let spec = @v8_builder.render_gclient_spec()
   assert_true(spec.contains("\"name\": \"v8\""))

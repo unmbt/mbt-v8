@@ -190,9 +190,11 @@ jobs:
             --stage-dir "${{ steps.paths.outputs.stage_dir }}"
 
       - name: Upload built V8 monolith artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: v8-${{ needs.resolve-version.outputs.v8_version }}-${{ matrix.target }}
+          if-no-files-found: ignore
           path: |
             dist/v8/v8-${{ needs.resolve-version.outputs.v8_version }}-${{ matrix.target }}.${{ matrix.archive_ext }}
             dist/v8/v8-${{ needs.resolve-version.outputs.v8_version }}-${{ matrix.target }}.${{ matrix.archive_ext }}.sha256

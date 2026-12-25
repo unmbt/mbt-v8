@@ -18,6 +18,12 @@ pub async fn detect_host_target() -> Target
 
 pub async fn detect_installed_win_sdk() -> String?
 
+pub fn is_host_rust_dir(String) -> Bool
+
+pub fn is_object_member(String) -> Bool
+
+pub fn is_target_rlib_filename(String) -> Bool
+
 pub fn join_path(String, String) -> String
 
 pub fn ntddi_for_win_sdk(String) -> String
