@@ -149,7 +149,27 @@ async fn copy_tree(src : String, dst : String) -> Unit {
 }
 
 ///|
-/// Step 1: Fetch V8 source tree via `depot_tools` and checkout pinned tag.
+/// Render `.gclient` spec for direct tag checkout without double-syncing HEAD.
+pub fn render_gclient_spec() -> String {
+  let sb = StringBuilder(capacity=256)
+  sb.write_string("solutions = [\n")
+  sb.write_string("  {\n")
+  sb.write_string("    \"name\": \"v8\",\n")
+  sb.write_string(
+    "    \"url\": \"https://chromium.googlesource.com/v8/v8.git\",\n",
+  )
+  sb.write_string("    \"deps_file\": \"DEPS\",\n")
+  sb.write_string("    \"managed\": False,\n")
+  sb.write_string("    \"custom_deps\": {},\n")
+  sb.write_string("  },\n")
+  sb.write_string("]\n")
+  sb.to_string()
+}
+
+///|
+/// Step 1: Fetch V8 source tree via direct tag clone + `gclient sync`.
+/// Pre-warms `depot_tools` (and `gsutil.py` on Windows) serially before parallel
+/// `gclient sync` to avoid Windows `lockfile.LockError` (Win32 error code 6).
 pub async fn step_fetch(config : BuildConfig) -> Unit {
   let src_root = join_path(config.work_dir, "v8-src")
   let v8_dir = join_path(src_root, "v8")
@@ -157,41 +177,76 @@ pub async fn step_fetch(config : BuildConfig) -> Unit {
   println("[v8-builder] Step fetch: V8 \{config.version} -> \{v8_dir}")
   if !config.dry_run {
     @fs.mkdir(src_root, recursive=true, allow_existing=true)
+    @fs.write_text(join_path(src_root, ".gclient"), render_gclient_spec())
   }
-  if !@fs.exists(join_path(v8_dir, ".git")) {
+
+  // Pre-warm depot_tools bootstrap Python (and gsutil on Windows) serially so
+  // concurrent gclient workers never race on lockfile.py.
+  run_checked(
+    resolve_depot_tool(config, "gclient"),
+    ["--version"],
+    cwd=src_root,
+    extra_env=env_map,
+    use_cmd_on_win=true,
+    dry_run=config.dry_run,
+  )
+  if is_host_windows() {
     run_checked(
-      resolve_depot_tool(config, "fetch"),
-      ["--no-history", "v8"],
+      resolve_depot_tool(config, "python3"),
+      [resolve_depot_tool(config, "gsutil.py"), "version"],
       cwd=src_root,
       extra_env=env_map,
       use_cmd_on_win=true,
       dry_run=config.dry_run,
     )
+  }
+
+  if !@fs.exists(join_path(v8_dir, ".git")) {
+    run_checked(
+      "git",
+      [
+        "clone",
+        "--depth=1",
+        "--branch",
+        config.version,
+        "https://chromium.googlesource.com/v8/v8.git",
+        "v8",
+      ],
+      cwd=src_root,
+      extra_env=env_map,
+      dry_run=config.dry_run,
+    )
   } else {
     println("[v8-builder] Reusing existing V8 checkout at \{v8_dir}")
+    run_checked(
+      "git",
+      [
+        "fetch",
+        "--depth=1",
+        "origin",
+        "refs/tags/\{config.version}:refs/tags/\{config.version}",
+      ],
+      cwd=v8_dir,
+      extra_env=env_map,
+      dry_run=config.dry_run,
+    )
+    run_checked(
+      "git",
+      ["checkout", "--force", "refs/tags/\{config.version}"],
+      cwd=v8_dir,
+      extra_env=env_map,
+      dry_run=config.dry_run,
+    )
+  }
+
+  let sync_args : Array[String] = ["sync", "-D", "--no-history"]
+  if is_host_windows() {
+    sync_args.push("-j")
+    sync_args.push("4")
   }
   run_checked(
-    "git",
-    [
-      "fetch",
-      "--depth=1",
-      "origin",
-      "refs/tags/\{config.version}:refs/tags/\{config.version}",
-    ],
-    cwd=v8_dir,
-    extra_env=env_map,
-    dry_run=config.dry_run,
-  )
-  run_checked(
-    "git",
-    ["checkout", "--force", "refs/tags/\{config.version}"],
-    cwd=v8_dir,
-    extra_env=env_map,
-    dry_run=config.dry_run,
-  )
-  run_checked(
     resolve_depot_tool(config, "gclient"),
-    ["sync", "-D", "--no-history"],
+    sync_args,
     cwd=src_root,
     extra_env=env_map,
     use_cmd_on_win=true,

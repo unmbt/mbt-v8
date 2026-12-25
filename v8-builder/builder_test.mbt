@@ -155,3 +155,11 @@ test "render_smoke_cpp probes Intl, Temporal, and WebAssembly" {
   assert_true(cpp.contains("Temporal.PlainDate.from"))
   assert_true(cpp.contains("WebAssembly"))
 }
+
+///|
+test "render_gclient_spec targets upstream v8.git" {
+  let spec = @v8_builder.render_gclient_spec()
+  assert_true(spec.contains("\"name\": \"v8\""))
+  assert_true(spec.contains("https://chromium.googlesource.com/v8/v8.git"))
+  assert_true(spec.contains("\"managed\": False"))
+}

@@ -28,6 +28,8 @@ pub fn pick_latest_win_sdk(Array[String]) -> String?
 
 pub fn render_build_meta(BuildConfig, ResolvedFlags, String) -> String
 
+pub fn render_gclient_spec() -> String
+
 pub fn render_gn_args(Target) -> String
 
 pub fn render_smoke_cpp() -> String

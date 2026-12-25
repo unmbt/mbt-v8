@@ -491,7 +491,7 @@ fn render_cmd_main_pkg(target : String, defines : Array[String]) -> String {
   let (cc, _, _, link_flags) = platform_link_config(target, defines)
   let sb = StringBuilder(capacity=480)
   sb.write_string("import {\n")
-  sb.write_string("  \"unmbt/v8\" @v8,\n")
+  sb.write_string("  \"unmbt/v8\",\n")
   sb.write_string("  \"moonbitlang/core/async/fs\",\n")
   sb.write_string("  \"moonbitlang/core/encoding/utf8\",\n")
   sb.write_string("  \"moonbitlang/core/env\",\n")
