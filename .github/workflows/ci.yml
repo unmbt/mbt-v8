@@ -81,9 +81,9 @@ jobs:
           moon build --release --target native cmd/main
           moon build --release --target native test262/cmd/main
           mkdir -p "dist/${{ matrix.target }}"
-          cp "_build/native/release/build/unmbt/v8/cmd/main/main${{ matrix.exe_ext }}" \
+          cp "_build/native/release/build/unmbt/v8/cmd/main/main.exe" \
              "dist/${{ matrix.target }}/mbt-v8${{ matrix.exe_ext }}"
-          cp "_build/native/release/build/unmbt/v8_test262/cmd/main/main${{ matrix.exe_ext }}" \
+          cp "_build/native/release/build/unmbt/v8_test262/cmd/main/main.exe" \
              "dist/${{ matrix.target }}/mbt-v8-test262${{ matrix.exe_ext }}"
           if [ "${{ runner.os }}" != "Windows" ]; then
             chmod +x "dist/${{ matrix.target }}/mbt-v8" "dist/${{ matrix.target }}/mbt-v8-test262"
@@ -205,7 +205,7 @@ jobs:
       - name: Run full TC39 Test262 suite
         shell: bash
         run: |
-          "_build/native/release/build/unmbt/v8_test262/cmd/main/main${{ matrix.exe_ext }}" \
+          "_build/native/release/build/unmbt/v8_test262/cmd/main/main.exe" \
             --test262 target/test262 --max-failures 200 | tee "test262-report-${{ matrix.target }}.txt"
 
       - name: Upload Test262 report
