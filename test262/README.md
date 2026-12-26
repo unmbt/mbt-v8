@@ -2,7 +2,7 @@
 
 A cross-platform (Windows, Linux, macOS) MoonBit runner for the official
 [TC39 Test262](https://github.com/tc39/test262) ECMAScript conformance suite,
-built on top of `unmbt/v8` (V8 `13.1.201.22`).
+built on top of `unmbt/v8` (V8 `15.9.128.73` with embedded ICU `Intl` and `Temporal`).
 
 ## 1. Fetch TC39 Test262
 
@@ -62,8 +62,8 @@ moon run --release test262/cmd/main -- --mode both --limit 500 language/expressi
 ## Scope & Skipped Tests
 
 - Supports normal, strict, `raw`, `module` (ESM static imports & top-level `await`),
-  negative (`parse` / `resolution` / `runtime`), and `async` (Promise microtask queue) tests.
+  `intl402` (`Intl.*`), `Temporal`, negative (`parse` / `resolution` / `runtime`),
+  and `async` (Promise microtask queue) tests.
 - Automatically skips:
-  - `intl402` and `Intl.*` (prebuilt `kuoruan/libv8` sets `v8_enable_i18n_support = false`)
-  - Stage-3 / post-V8-13.1 proposals (`Temporal`, `ShadowRealm`, `decorators`, `explicit-resource-management`, `Float16Array`, `RegExp.escape`, etc.)
+  - Unshipped / experimental proposals not enabled by default in V8 15.9 (`ShadowRealm`, `decorators`, `immutable-arraybuffer`, `import-defer`, `source-phase-imports`, etc.)
   - Native C++ `$262` host hooks not exposed (`$262.detachArrayBuffer`, `$262.createRealm`, `$262.gc`, `$262.agent`, `IsHTMLDDA`) and `dynamic-import`

@@ -65,7 +65,7 @@ fn main {
   }
 
   // 1. Version check
-  run_expect_ok(bin, ["--version"], "mbt-v8 (V8 13.1.201.22)", "version")
+  run_expect_ok(bin, ["--version"], "mbt-v8 (V8 15.9.128.73)", "version")
 
   // 2. Inline JS evaluation
   run_expect_ok(bin, ["-e", "20 + 22"], "42", "inline-js")
@@ -138,5 +138,16 @@ fn main {
     "ts-non-erasable-enum",
   )
 
-  println("[smoke] All 7 native binary JS/TS/ESM/sandbox smoke tests passed!")
+  // 8. Embedded ICU Intl + Temporal APIs (V8 15.9)
+  run_expect_ok(
+    bin,
+    [
+      "-e",
+      "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(1234.5) + '|' + Temporal.PlainDate.from('2026-12-26').add({ days: 5 }).toString()",
+    ],
+    "$1,234.50|2026-12-31",
+    "intl-and-temporal",
+  )
+
+  println("[smoke] All 8 native binary JS/TS/ESM/Intl/Temporal/sandbox smoke tests passed!")
 }

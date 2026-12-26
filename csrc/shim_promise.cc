@@ -46,8 +46,12 @@ void v8_schedule_timer_impl(
   }
 
   int32_t context_id = 0;
-  if (info.Data()->IsInt32()) {
-    context_id = info.Data()->Int32Value(context).FromMaybe(0);
+  v8::Local<v8::Data> cb_data = info.DataV2();
+  if (!cb_data.IsEmpty() && cb_data->IsValue()) {
+    v8::Local<v8::Value> cb_val = cb_data.As<v8::Value>();
+    if (cb_val->IsInt32()) {
+      context_id = cb_val->Int32Value(context).FromMaybe(0);
+    }
   }
   MbtContextCore *ctx_core = lookup_and_retain_context(core, context_id);
   if (ctx_core == nullptr) {
@@ -124,8 +128,12 @@ void v8_clear_timer_cb(const v8::FunctionCallbackInfo<v8::Value> &info) {
   }
 
   int32_t context_id = 0;
-  if (info.Data()->IsInt32()) {
-    context_id = info.Data()->Int32Value(context).FromMaybe(0);
+  v8::Local<v8::Data> cb_data = info.DataV2();
+  if (!cb_data.IsEmpty() && cb_data->IsValue()) {
+    v8::Local<v8::Value> cb_val = cb_data.As<v8::Value>();
+    if (cb_val->IsInt32()) {
+      context_id = cb_val->Int32Value(context).FromMaybe(0);
+    }
   }
   MbtContextCore *ctx_core = lookup_and_retain_context(core, context_id);
   if (ctx_core == nullptr) {

@@ -215,3 +215,59 @@ test "finalizers safely clean up undisposed context after isolate dispose" {
   // Intentionally dispose isolate first and let ctx be finalized by MoonBit RC/GC
   iso.dispose()
 }
+
+///|
+test "V8 15.9 embedded ICU Intl works without external icudtl.dat" {
+  let iso = @v8.Isolate::new()
+  let ctx = @v8.Context::new(iso)
+  inspect(
+    ctx.eval_js(
+      "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(1234.5)",
+    ),
+    content="$1,234.50",
+  )
+  inspect(
+    ctx.eval_js(
+      "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.UTC(2026, 11, 26)))",
+    ),
+    content="12/26/2026",
+  )
+  inspect(
+    ctx.eval_js("new Intl.Collator('en-US').compare('apple', 'banana') < 0"),
+    content="true",
+  )
+  ctx.dispose()
+  iso.dispose()
+}
+
+///|
+test "V8 15.9 Temporal, WebAssembly, and modern ES2025/2026 built-ins work" {
+  let iso = @v8.Isolate::new()
+  let ctx = @v8.Context::new(iso)
+  inspect(
+    ctx.eval_js(
+      "Temporal.PlainDate.from('2026-12-26').add({ days: 5 }).toString()",
+    ),
+    content="2026-12-31",
+  )
+  inspect(
+    ctx.eval_js(
+      "Temporal.Instant.from('2026-12-26T00:00:00Z').toZonedDateTimeISO('UTC').year",
+    ),
+    content="2026",
+  )
+  inspect(
+    ctx.eval_js(
+      "const wasmBytes = new Uint8Array([0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00,0x01,0x07,0x01,0x60,0x02,0x7f,0x7f,0x01,0x7f,0x03,0x02,0x01,0x00,0x07,0x07,0x01,0x03,0x61,0x64,0x64,0x00,0x00,0x0a,0x09,0x01,0x07,0x00,0x20,0x00,0x20,0x01,0x6a,0x0b]); new WebAssembly.Instance(new WebAssembly.Module(wasmBytes)).exports.add(19, 23)",
+    ),
+    content="42",
+  )
+  inspect(
+    ctx.eval_js(
+      "JSON.stringify([Error.isError(new TypeError()), RegExp.escape('a.b'), new Float16Array([1.5])[0], Math.sumPrecise([1e20, 1, -1e20]), Uint8Array.fromBase64('SGk=').length])",
+    ),
+    content="[true,\"\\\\x61\\\\.b\",1.5,1,2]",
+  )
+  ctx.dispose()
+  iso.dispose()
+}

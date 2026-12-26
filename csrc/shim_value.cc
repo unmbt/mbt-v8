@@ -86,7 +86,7 @@ int32_t mbt_v8_context_eval_utf8(
   v8::String::Utf8Value utf8(isolate, result_str);
   const char *raw_str = *utf8 != nullptr ? *utf8 : "";
   const size_t raw_len =
-      utf8.length() >= 0 ? static_cast<size_t>(utf8.length()) : 0u;
+      *utf8 != nullptr ? static_cast<size_t>(utf8.length()) : 0u;
   replace_bytes_ref(out_result_utf8, make_bytes_from_ptr(raw_str, raw_len));
   return MBT_V8_OK;
 }
@@ -413,7 +413,7 @@ int32_t mbt_v8_value_to_json(
 
   v8::String::Utf8Value utf8(isolate, json_str);
   const char *raw = *utf8 != nullptr ? *utf8 : "";
-  const size_t len = utf8.length() >= 0 ? static_cast<size_t>(utf8.length()) : 0u;
+  const size_t len = *utf8 != nullptr ? static_cast<size_t>(utf8.length()) : 0u;
   replace_bytes_ref(out_json_utf8, make_bytes_from_ptr(raw, len));
   return MBT_V8_OK;
 }
@@ -569,7 +569,7 @@ int32_t mbt_v8_value_to_bytes(
   if (val->IsString()) {
     v8::String::Utf8Value utf8(isolate, val.As<v8::String>());
     const char *raw = *utf8 != nullptr ? *utf8 : "";
-    const size_t len = utf8.length() >= 0 ? static_cast<size_t>(utf8.length()) : 0u;
+    const size_t len = *utf8 != nullptr ? static_cast<size_t>(utf8.length()) : 0u;
     if (len > static_cast<size_t>(INT32_MAX)) {
       write_error_frame(out_err, -1, -1, "String exceeds Int32 byte length limit", "");
       return MBT_V8_ERR_INVALID_ARG;

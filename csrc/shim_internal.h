@@ -148,7 +148,9 @@ inline moonbit_string_t make_moonbit_string_from_v8(
   const int len = str.IsEmpty() ? 0 : str->Length();
   moonbit_string_t out = moonbit_make_string_raw(len);
   if (len > 0) {
-    str->Write(isolate, out, 0, len, v8::String::NO_NULL_TERMINATION);
+    str->Write(
+        isolate, 0, static_cast<uint32_t>(len), out,
+        v8::String::WriteFlags::kNone);
   }
   return out;
 }
@@ -286,6 +288,15 @@ class BoundedArrayBufferAllocator final : public v8::ArrayBuffer::Allocator {
     if (data != nullptr && length > 0) {
       unreserve(length);
     }
+  }
+
+  size_t MaxAllocationSize() const override {
+    const size_t inner_max = inner_->MaxAllocationSize();
+    return max_bytes_ > 0 ? std::min(inner_max, max_bytes_) : inner_max;
+  }
+
+  v8::PageAllocator *GetPageAllocator() override {
+    return inner_->GetPageAllocator();
   }
 
   bool can_allocate(size_t length) const {

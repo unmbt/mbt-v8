@@ -56,11 +56,15 @@ void v8_host_callback_trampoline(
 
   int32_t context_id = -1;
   int32_t slot_id = -1;
-  if (info.Data()->IsBigInt()) {
-    bool lossless = false;
-    const uint64_t packed = info.Data().As<v8::BigInt>()->Uint64Value(&lossless);
-    context_id = static_cast<int32_t>(packed >> 32);
-    slot_id = static_cast<int32_t>(packed & 0xFFFFFFFFULL);
+  v8::Local<v8::Data> cb_data = info.DataV2();
+  if (!cb_data.IsEmpty() && cb_data->IsValue()) {
+    v8::Local<v8::Value> cb_val = cb_data.As<v8::Value>();
+    if (cb_val->IsBigInt()) {
+      bool lossless = false;
+      const uint64_t packed = cb_val.As<v8::BigInt>()->Uint64Value(&lossless);
+      context_id = static_cast<int32_t>(packed >> 32);
+      slot_id = static_cast<int32_t>(packed & 0xFFFFFFFFULL);
+    }
   }
   const int argc = info.Length();
 
@@ -75,7 +79,7 @@ void v8_host_callback_trampoline(
     }
     v8::String::Utf8Value utf8(isolate, arg_str);
     const char *raw = *utf8 != nullptr ? *utf8 : "";
-    const size_t len = utf8.length() >= 0 ? static_cast<size_t>(utf8.length()) : 0u;
+    const size_t len = *utf8 != nullptr ? static_cast<size_t>(utf8.length()) : 0u;
     if (len > kMaxHostArgsFrameBytes ||
         total_len > kMaxHostArgsFrameBytes - 4u - len) {
       isolate->ThrowException(v8::Exception::RangeError(
@@ -180,11 +184,15 @@ void v8_value_host_callback_trampoline(
 
   int32_t context_id = -1;
   int32_t slot_id = -1;
-  if (info.Data()->IsBigInt()) {
-    bool lossless = false;
-    const uint64_t packed = info.Data().As<v8::BigInt>()->Uint64Value(&lossless);
-    context_id = static_cast<int32_t>(packed >> 32);
-    slot_id = static_cast<int32_t>(packed & 0xFFFFFFFFULL);
+  v8::Local<v8::Data> cb_data = info.DataV2();
+  if (!cb_data.IsEmpty() && cb_data->IsValue()) {
+    v8::Local<v8::Value> cb_val = cb_data.As<v8::Value>();
+    if (cb_val->IsBigInt()) {
+      bool lossless = false;
+      const uint64_t packed = cb_val.As<v8::BigInt>()->Uint64Value(&lossless);
+      context_id = static_cast<int32_t>(packed >> 32);
+      slot_id = static_cast<int32_t>(packed & 0xFFFFFFFFULL);
+    }
   }
 
   MbtContextCore *ctx_core = lookup_and_retain_context(core, context_id);

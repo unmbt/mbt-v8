@@ -19,8 +19,8 @@ options(
     "native": {
       "cc": "cl.exe",
       "stub-cc": "scripts/win/cxx.cmd",
-      "stub-cc-flags": "-Ithird_party/v8/include",
-      "cc-link-flags": "third_party/v8/lib/v8_monolith.lib winmm.lib dbghelp.lib shlwapi.lib advapi32.lib",
+      "stub-cc-flags": "-DV8_COMPRESS_POINTERS -DV8_COMPRESS_POINTERS_IN_SHARED_CAGE -DV8_31BIT_SMIS_ON_64BIT_ARCH -Ithird_party/v8/include",
+      "cc-link-flags": "third_party/v8/lib/v8_monolith.lib winmm.lib dbghelp.lib shlwapi.lib advapi32.lib bcrypt.lib synchronization.lib userenv.lib ntdll.lib ws2_32.lib",
     },
   },
 )

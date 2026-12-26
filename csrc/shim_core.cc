@@ -1,5 +1,95 @@
 #include "shim_internal.h"
 
+#if defined(_MSC_VER) && _MSC_VER < 1944
+// Backward-compatibility weak fallbacks when linking a prebuilt Windows
+// `v8_monolith.lib` compiled with MSVC 14.44+ (VS 2022 17.14) against an older
+// MSVC 14.40-14.43 `libcpmt.lib`. On MSVC 14.44+ (`_MSC_VER >= 1944`) this
+// block is omitted completely; on 14.43 `/alternatename` avoids LNK2005 if any
+// subset of these vectorized STL helpers is already present in `libcpmt.lib`.
+extern "C" {
+
+size_t __stdcall mbt_fallback_std_find_first_of_trivial_pos_1(
+    const void *haystack,
+    size_t haystack_len,
+    const void *needle,
+    size_t needle_len) noexcept {
+  const auto *h = static_cast<const uint8_t *>(haystack);
+  const auto *n = static_cast<const uint8_t *>(needle);
+  for (size_t i = 0; i < haystack_len; ++i) {
+    const uint8_t v = h[i];
+    for (size_t j = 0; j < needle_len; ++j) {
+      if (v == n[j]) {
+        return i;
+      }
+    }
+  }
+  return static_cast<size_t>(-1);
+}
+
+size_t __stdcall mbt_fallback_std_find_last_of_trivial_pos_2(
+    const void *haystack,
+    size_t haystack_len,
+    const void *needle,
+    size_t needle_len) noexcept {
+  const auto *h = static_cast<const uint16_t *>(haystack);
+  const auto *n = static_cast<const uint16_t *>(needle);
+  for (size_t i = haystack_len; i > 0; --i) {
+    const uint16_t v = h[i - 1];
+    for (size_t j = 0; j < needle_len; ++j) {
+      if (v == n[j]) {
+        return i - 1;
+      }
+    }
+  }
+  return static_cast<size_t>(-1);
+}
+
+const void *__stdcall mbt_fallback_std_search_1(
+    const void *first1,
+    const void *last1,
+    const void *first2,
+    size_t count2) noexcept {
+  if (count2 == 0) {
+    return first1;
+  }
+  const auto *h = static_cast<const uint8_t *>(first1);
+  const auto *hend = static_cast<const uint8_t *>(last1);
+  const auto *n = static_cast<const uint8_t *>(first2);
+  const size_t hlen = static_cast<size_t>(hend - h);
+  if (hlen < count2) {
+    return last1;
+  }
+  for (size_t i = 0; i <= hlen - count2; ++i) {
+    if (std::memcmp(h + i, n, count2) == 0) {
+      return h + i;
+    }
+  }
+  return last1;
+}
+
+void *__stdcall mbt_fallback_std_remove_8(
+    void *first,
+    void *last,
+    uint64_t val) noexcept {
+  auto *cur = static_cast<uint64_t *>(first);
+  auto *end = static_cast<uint64_t *>(last);
+  auto *out = cur;
+  for (; cur != end; ++cur) {
+    if (*cur != val) {
+      *out++ = *cur;
+    }
+  }
+  return out;
+}
+
+}  // extern "C"
+
+#pragma comment(linker, "/alternatename:__std_find_first_of_trivial_pos_1=mbt_fallback_std_find_first_of_trivial_pos_1")
+#pragma comment(linker, "/alternatename:__std_find_last_of_trivial_pos_2=mbt_fallback_std_find_last_of_trivial_pos_2")
+#pragma comment(linker, "/alternatename:__std_search_1=mbt_fallback_std_search_1")
+#pragma comment(linker, "/alternatename:__std_remove_8=mbt_fallback_std_remove_8")
+#endif
+
 namespace mbt_v8 {
 
 namespace {
@@ -46,6 +136,11 @@ moonbit_bytes_t mbt_v8_version(void) {
 MOONBIT_FFI_EXPORT
 void mbt_v8_platform_init(void) {
   std::call_once(g_v8_init_flag, []() {
+    v8::V8::InitializeICU();
+    // Preserve sourceless eager-compiled Code Cache execution with equal-length
+    // whitespace placeholders (ADR-005 / REQ-V8-CACHE-01) on V8 15.9+, which
+    // otherwise defaults to hashing full source contents via SHA-256.
+    v8::V8::SetFlagsFromString("--no-code-cache-source-hash-sha256");
     g_v8_platform = v8::platform::NewDefaultPlatform();
     v8::V8::InitializePlatform(g_v8_platform.get());
     v8::V8::Initialize();

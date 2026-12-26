@@ -54,11 +54,19 @@ jobs:
         with:
           arch: x64
 
+      - name: Ensure llvm-objcopy for simdutf symbol isolation (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if ! command -v llvm-objcopy >/dev/null 2>&1 && [ ! -x /opt/homebrew/opt/llvm/bin/llvm-objcopy ]; then
+            brew install llvm
+          fi
+
       - name: Cache prebuilt V8 archive
         uses: actions/cache@v4
         with:
           path: .v8-cache
-          key: v8-13.1.201.22-${{ matrix.target }}
+          key: v8-15.9.128.73-${{ matrix.target }}
 
       - name: Fetch prebuilt V8 monolith & configure moon.pkg
         shell: bash
@@ -184,11 +192,19 @@ jobs:
         with:
           arch: x64
 
+      - name: Ensure llvm-objcopy for simdutf symbol isolation (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if ! command -v llvm-objcopy >/dev/null 2>&1 && [ ! -x /opt/homebrew/opt/llvm/bin/llvm-objcopy ]; then
+            brew install llvm
+          fi
+
       - name: Cache prebuilt V8 archive
         uses: actions/cache@v4
         with:
           path: .v8-cache
-          key: v8-13.1.201.22-${{ matrix.target }}
+          key: v8-15.9.128.73-${{ matrix.target }}
 
       - name: Fetch prebuilt V8 & build test262 runner
         shell: bash

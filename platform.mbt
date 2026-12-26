@@ -9,7 +9,7 @@ pub fn init_v8() -> Unit {
 }
 
 ///|
-/// Return the linked `libv8_monolith` version string (e.g. `"13.1.201.22"`).
+/// Return the linked `libv8_monolith` version string (e.g. `"15.9.128.73"`).
 pub fn v8_version() -> String {
   @utf8.decode_lossy(mbt_v8_version())
 }

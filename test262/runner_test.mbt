@@ -77,7 +77,7 @@ test "parse_frontmatter parses inline and multiline YAML fields" {
 }
 
 ///|
-test "skip_reason filters fixtures, intl, unsupported features, and host hooks" {
+test "skip_reason enables Intl/Temporal and filters fixtures, unshipped features, and host hooks" {
   let plain = @v8_test262.parse_frontmatter("")
   debug_inspect(
     @v8_test262.skip_reason("test/foo_FIXTURE.js", "", plain),
@@ -85,7 +85,7 @@ test "skip_reason filters fixtures, intl, unsupported features, and host hooks" 
   )
   debug_inspect(
     @v8_test262.skip_reason("test/intl402/Collator/basic.js", "", plain),
-    content="Some(\"intl402\")",
+    content="None",
   )
   let mod_meta = @v8_test262.parse_frontmatter("/*---\nflags: [module]\n---*/")
   debug_inspect(
@@ -104,7 +104,16 @@ test "skip_reason filters fixtures, intl, unsupported features, and host hooks" 
   )
   debug_inspect(
     @v8_test262.skip_reason("test/built-ins/temporal.js", "", temporal_meta),
-    content="Some(\"feature:Temporal\")",
+    content="None",
+  )
+  let shadow_realm_meta = @v8_test262.parse_frontmatter(
+    "/*---\nfeatures: [ShadowRealm]\n---*/",
+  )
+  debug_inspect(
+    @v8_test262.skip_reason(
+      "test/built-ins/shadow-realm.js", "", shadow_realm_meta,
+    ),
+    content="Some(\"feature:ShadowRealm\")",
   )
   debug_inspect(
     @v8_test262.skip_reason(
@@ -128,11 +137,13 @@ async test "run_test_source executes normal, strict, negative, raw, async, and m
 
   let ok_src =
     #|/*---
-    #|description: basic ES2025 Set union and SharedArrayBuffer
+    #|description: basic ES2025/2026 Set union, SharedArrayBuffer, Intl, and Temporal
     #|---*/
     #|assert.sameValue(1 + 2, 3);
     #|assert.sameValue(new Set([1, 2]).union(new Set([2, 3])).size, 3);
     #|assert.sameValue(new SharedArrayBuffer(8).byteLength, 8);
+    #|assert.sameValue(new Intl.NumberFormat("en-US").format(1234), "1,234");
+    #|assert.sameValue(Temporal.PlainDate.from("2026-12-26").year, 2026);
   debug_inspect(
     @v8_test262.run_test_source("basic.js", ok_src, harness, mode=Both),
     content="Passed",

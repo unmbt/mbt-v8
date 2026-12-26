@@ -54,11 +54,11 @@ std::string make_edge_key(const std::string &referrer,
 }
 
 v8::MaybeLocal<v8::Module> v8_esm_resolve_callback(
-    v8::Local<v8::Context> context,
+    v8::Local<v8::Context> /*context*/,
     v8::Local<v8::String> specifier,
     v8::Local<v8::FixedArray> /*import_attributes*/,
     v8::Local<v8::Module> referrer) {
-  v8::Isolate *isolate = context->GetIsolate();
+  v8::Isolate *isolate = v8::Isolate::GetCurrent();
   EsmEvalState *state = g_active_esm_state;
   if (state == nullptr) {
     isolate->ThrowException(v8::Exception::Error(
@@ -187,7 +187,7 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
         return write_termination_error(core, out_err);
       }
       v8::Local<v8::ModuleRequest> req =
-          requests->Get(context, i).As<v8::ModuleRequest>();
+          requests->Get(i).As<v8::ModuleRequest>();
       const std::string req_spec =
           v8_value_to_std_string(isolate, req->GetSpecifier());
       const std::string edge_key = make_edge_key(cur_spec, req_spec);
@@ -466,7 +466,7 @@ int32_t mbt_v8_context_eval_esm(
   v8::String::Utf8Value utf8(isolate, result_str);
   const char *raw_str = *utf8 != nullptr ? *utf8 : "";
   const size_t raw_len =
-      utf8.length() >= 0 ? static_cast<size_t>(utf8.length()) : 0u;
+      *utf8 != nullptr ? static_cast<size_t>(utf8.length()) : 0u;
   replace_bytes_ref(out_result_utf8, make_bytes_from_ptr(raw_str, raw_len));
   return MBT_V8_OK;
 }

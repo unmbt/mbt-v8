@@ -8,7 +8,7 @@ import {
 ----
 
 ///|
-let v8_version : String = "13.1.201.22"
+let v8_version : String = "15.9.128.73"
 
 ///|
 struct TargetSpec {
@@ -21,42 +21,50 @@ struct TargetSpec {
 
 ///|
 fn target_spec(target : String) -> TargetSpec? {
-  let base = "https://github.com/kuoruan/libv8/releases/download/v" +
+  let base = "https://github.com/unmbt/mbt-v8/releases/download/v8-" +
     v8_version +
     "/"
   match target {
-    "win32-x64" =>
+    "win32-x64" => {
+      let filename = "v8-\{v8_version}-win32-x64.zip"
       Some({
         target: "win32-x64",
-        filename: "v8_Windows_x64.7z",
-        url: base + "v8_Windows_x64.7z",
-        sha256: "baaf107cfadf9c464f44b53f29155c59eb71a86a1ff63db5fe25dc76a6c92259",
+        filename,
+        url: base + filename,
+        sha256: "d1d6df0d2acada34276872091f77f774cc270191446a420767bcf305f36aaedb",
         lib_name: "v8_monolith.lib",
       })
-    "linux-x64" =>
+    }
+    "linux-x64" => {
+      let filename = "v8-\{v8_version}-linux-x64.tar.gz"
       Some({
         target: "linux-x64",
-        filename: "v8_Linux_x64.tar.xz",
-        url: base + "v8_Linux_x64.tar.xz",
-        sha256: "47b9e596c350c1644b67d75ebbda33e8b73b9ec94636b5ec1f4fe49bc9baeb2d",
+        filename,
+        url: base + filename,
+        sha256: "18f23bdb4934af91e8bf3399cb0b9e605551f41f879b03300eef7674e9e5e27f",
         lib_name: "libv8_monolith.a",
       })
-    "darwin-arm64" =>
+    }
+    "darwin-arm64" => {
+      let filename = "v8-\{v8_version}-darwin-arm64.tar.gz"
       Some({
         target: "darwin-arm64",
-        filename: "v8_macOS_arm64.tar.xz",
-        url: base + "v8_macOS_arm64.tar.xz",
-        sha256: "0e59cbce8c7b6661558ec80217b0f86fcbc75a3cddd3d49253a5f662d3bd0319",
+        filename,
+        url: base + filename,
+        sha256: "8d1cd0e5057284f051c426ffc59ad954d16c9a86c93af1969a428c291393da23",
         lib_name: "libv8_monolith.a",
       })
-    "darwin-x64" =>
+    }
+    "darwin-x64" => {
+      let filename = "v8-\{v8_version}-darwin-x64.tar.gz"
       Some({
         target: "darwin-x64",
-        filename: "v8_macOS_x64.tar.xz",
-        url: base + "v8_macOS_x64.tar.xz",
-        sha256: "8476c56a70f4845e7aaf0f3f0ba89861230c10af8b59b6c475ba1245a539ac9c",
+        filename,
+        url: base + filename,
+        sha256: "",
         lib_name: "libv8_monolith.a",
       })
+    }
     _ => None
   }
 }
@@ -337,7 +345,7 @@ async fn normalize_extracted_dir(
   dest_dir : String,
   spec : TargetSpec,
 ) -> String? {
-  // Handle single top-level wrapper directory (e.g. v8-13.1.201.22-win32-x64/)
+  // Handle single top-level wrapper directory (e.g. v8-15.9.128.73-win32-x64/)
   let top_entries = @fs.readdir(staging_dir)
   let mut root = staging_dir
   if top_entries.length() == 1 {
@@ -417,7 +425,7 @@ fn platform_link_config(
         "cl.exe",
         "scripts/win/cxx.cmd",
         flag_parts.join(" "),
-        "third_party/v8/lib/v8_monolith.lib winmm.lib dbghelp.lib shlwapi.lib advapi32.lib",
+        "third_party/v8/lib/v8_monolith.lib winmm.lib dbghelp.lib shlwapi.lib advapi32.lib bcrypt.lib synchronization.lib userenv.lib ntdll.lib ws2_32.lib",
       )
     }
     "darwin-arm64" | "darwin-x64" => {
@@ -429,7 +437,12 @@ fn platform_link_config(
       flag_parts.push("-Ithird_party/v8/include")
       let cc = @env.get_env_var("MBT_V8_CC").unwrap_or("clang")
       let cxx = @env.get_env_var("MBT_V8_CXX").unwrap_or("clang++")
-      (cc, cxx, flag_parts.join(" "), "-Lthird_party/v8/lib -lv8_monolith -lc++")
+      (
+        cc,
+        cxx,
+        flag_parts.join(" "),
+        "-Lthird_party/v8/lib -lv8_monolith -lc++ -framework CoreFoundation",
+      )
     }
     "linux-x64" => {
       flag_parts.push("-std=c++20")
@@ -444,7 +457,7 @@ fn platform_link_config(
         cc,
         cxx,
         flag_parts.join(" "),
-        "-Lthird_party/v8/lib -lv8_monolith -lstdc++ -lpthread -ldl -lm",
+        "-Lthird_party/v8/lib -lv8_monolith -lstdc++ -latomic -lpthread -ldl -lm",
       )
     }
     _ =>
@@ -854,6 +867,130 @@ fn has_cli_flag(flag : String) -> Bool {
 }
 
 ///|
+async fn find_objcopy(is_macos : Bool) -> String? {
+  let candidates : Array[String] = if is_macos {
+    [
+      "/opt/homebrew/opt/llvm/bin/llvm-objcopy",
+      "/usr/local/opt/llvm/bin/llvm-objcopy",
+      "llvm-objcopy",
+      "objcopy",
+    ]
+  } else {
+    ["objcopy", "llvm-objcopy"]
+  }
+  for cand in candidates {
+    if cand.contains("/") {
+      if @fs.exists(cand) {
+        return Some(cand)
+      }
+    } else {
+      let probe = try
+        @process.run("which", [cand], stdout=Collect, stderr=Collect)
+      catch {
+        _ => continue
+      }
+      if probe.exit_code == 0 {
+        return Some(cand)
+      }
+    }
+  }
+  None
+}
+
+///|
+/// Isolate V8's bundled `simdutf` C++ symbols inside `libv8_monolith.a` so they
+/// cannot collide with MoonBit's own `libruntime.a(simdutf.o)` (which ships a
+/// smaller UTF-8/UTF-16 subset without base64, causing duplicate symbols or
+/// vtable mismatches during Release linking on Linux/macOS).
+async fn isolate_v8_simdutf_symbols(lib_path : String, target : String) -> Unit {
+  if target.has_prefix("win32-") {
+    return
+  }
+  let is_macos = target.has_prefix("darwin-")
+  let nm_res = try
+    @process.run("nm", ["-g", lib_path], stdout=Collect, stderr=Collect)
+  catch {
+    _ => return
+  }
+  if nm_res.exit_code != 0 {
+    return
+  }
+
+  let seen : Map[String, Unit] = Map([])
+  let syms : Array[String] = []
+  for raw_line in nm_res.stdout_text().split("\n") {
+    let line = raw_line.trim().to_owned()
+    if !line.contains("simdutf") {
+      continue
+    }
+    let parts : Array[String] = []
+    for tok in line.split(" ") {
+      let t = tok.trim().to_owned()
+      if t.length() > 0 {
+        parts.push(t)
+      }
+    }
+    // Expected `nm -g --defined-only` format: `<addr> <TYPE> <sym>`
+    if parts.length() >= 3 && parts[1].length() == 1 {
+      let ty = parts[1][0]
+      let is_upper_def = ty >= 'A' && ty <= 'Z' && ty != 'U'
+      let sym = parts[2]
+      if is_upper_def &&
+        sym.contains("simdutf") &&
+        !sym.has_prefix("__mbt_v8_") &&
+        !sym.has_prefix("___mbt_v8_") &&
+        !seen.contains(sym) {
+        seen[sym] = ()
+        syms.push(sym)
+      }
+    }
+  }
+  if syms.length() == 0 {
+    return
+  }
+
+  let objcopy = match find_objcopy(is_macos) {
+    Some(bin) => bin
+    None => {
+      println(
+        "[fetch_v8] Warning: objcopy/llvm-objcopy not found; skipping V8 simdutf symbol isolation.",
+      )
+      return
+    }
+  }
+
+  let prefix = if is_macos { "___mbt_v8_" } else { "__mbt_v8_" }
+  let map_sb = StringBuilder(capacity=syms.length() * 96)
+  for sym in syms {
+    map_sb.write_string(sym)
+    map_sb.write_string(" ")
+    map_sb.write_string(prefix)
+    map_sb.write_string(sym)
+    map_sb.write_string("\n")
+  }
+  let map_path = lib_path + ".simdutf.map"
+  @fs.write_text(map_path, map_sb.to_string())
+  println(
+    "[fetch_v8] Isolating \{syms.length()} V8 simdutf symbols in \{lib_path} via \{objcopy} ...",
+  )
+  let res = @process.run(
+    objcopy,
+    ["--redefine-syms=" + map_path, lib_path],
+    stdout=Collect,
+    stderr=Collect,
+  )
+  @fs.remove(map_path, allow_missing=true)
+  if res.exit_code != 0 {
+    fail(
+      "Failed to isolate V8 simdutf symbols via \{objcopy} (exit \{res.exit_code}): \{res.stderr_text()}",
+    )
+  }
+  if is_macos {
+    ignore(@process.run("ranlib", [lib_path], stdout=Collect, stderr=Collect))
+  }
+}
+
+///|
 fn main {
   let target = detect_platform()
   let spec = match target_spec(target) {
@@ -998,7 +1135,21 @@ fn main {
   @fs.remove(staging_dir, recursive=true, allow_missing=true)
 
   let meta_path = join_path(dest_dir, "build_meta.json")
-  if !@fs.exists(meta_path) {
+  if @fs.exists(meta_path) {
+    // Archive-embedded build_meta.json (e.g. from v8-builder) cannot contain
+    // its own archive SHA-256; populate actual_sha256 so cache validation hits.
+    let raw_meta = @fs.read_text(meta_path)
+    try @json.parse(raw_meta) catch {
+      _ => ()
+    } noraise {
+      Object(map) =>
+        if map.get("sha256") != Some(Json::string(actual_sha256)) {
+          map["sha256"] = Json::string(actual_sha256)
+          @fs.write_text(meta_path, Json::object(map).stringify(indent=2) + "\n")
+        }
+      _ => ()
+    }
+  } else {
     let mut use_custom_libcxx = false
     let mut pointer_compression = false
     let mut shared_cage = false
@@ -1042,6 +1193,7 @@ fn main {
   }
 
   let inc_path = join_path(dest_dir, "include")
+  isolate_v8_simdutf_symbols(lib_path, spec.target)
   println("[fetch_v8] Ready: \{dest_dir}")
   println("[fetch_v8]   include: \{inc_path}")
   println("[fetch_v8]   lib:     \{lib_path}")

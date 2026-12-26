@@ -168,7 +168,7 @@ int32_t mbt_v8_context_eval_with_code_cache(
   v8::String::Utf8Value utf8(isolate, result_str);
   const char *raw_str = *utf8 != nullptr ? *utf8 : "";
   const size_t raw_len =
-      utf8.length() >= 0 ? static_cast<size_t>(utf8.length()) : 0u;
+      *utf8 != nullptr ? static_cast<size_t>(utf8.length()) : 0u;
   replace_bytes_ref(out_result_utf8, make_bytes_from_ptr(raw_str, raw_len));
   return MBT_V8_OK;
 }
