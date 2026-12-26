@@ -189,31 +189,38 @@ fn host_cleanup_empty_slots(context_id : Int32) -> Unit {
   if kept is Some(_) {
     host_registry.remove(context_id)
   }
-  match context_to_isolate.get(context_id) {
-    Some(iso_id) => {
-      context_to_isolate.remove(context_id)
-      if isolate_context_map.get(iso_id) is Some(ctx_set) {
-        ctx_set.remove(context_id)
-        if ctx_set.is_empty() {
-          isolate_context_map.remove(iso_id)
+  // H1 fix: only unlink context from isolate_context_map when no persistent
+  // module resolver is still attached to this context.
+  if !context_module_resolver_slot.contains(context_id) {
+    match context_to_isolate.get(context_id) {
+      Some(iso_id) => {
+        context_to_isolate.remove(context_id)
+        if isolate_context_map.get(iso_id) is Some(ctx_set) {
+          ctx_set.remove(context_id)
+          if ctx_set.is_empty() {
+            isolate_context_map.remove(iso_id)
+          }
         }
       }
+      None => ()
     }
-    None => ()
   }
   ignore(kept)
 }
 
 ///|
 fn host_cleanup_context(context_id : Int32) -> Unit {
+  let kept_resolver = take_context_module_resolver(context_id)
   host_cleanup_empty_slots(context_id)
   active_context_ids.remove(context_id)
   context_async_locks.remove(context_id)
+  ignore(kept_resolver)
 }
 
 ///|
 fn host_cleanup_isolate(isolate_id : Int32) -> Unit {
   let kept : Array[Array[HostFnEntry]] = []
+  let kept_resolvers : Array[EsmResolverEntry] = []
   active_isolate_ids.remove(isolate_id)
   match isolate_context_map.get(isolate_id) {
     Some(ctx_set) => {
@@ -227,6 +234,9 @@ fn host_cleanup_isolate(isolate_id : Int32) -> Unit {
           kept.push(entries)
           host_registry.remove(ctx_id)
         }
+        if take_context_module_resolver(ctx_id) is Some(entry) {
+          kept_resolvers.push(entry)
+        }
         context_to_isolate.remove(ctx_id)
         context_async_locks.remove(ctx_id)
       }
@@ -235,6 +245,7 @@ fn host_cleanup_isolate(isolate_id : Int32) -> Unit {
   }
   // Drop retained closures only after all registry maps are fully consistent.
   kept.clear()
+  kept_resolvers.clear()
 }
 
 ///|

@@ -477,4 +477,56 @@ void mbt_v8_buffer_dispose(void *buffer_handle) {
   }
 }
 
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_detach_array_buffer(
+    void *context_handle,
+    void *value_handle,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *val_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, value_handle, &ctx_core,
+                                  &val_h, out_err, &err_status)) {
+    return err_status;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Locker locker(isolate);
+  v8::Isolate::Scope isolate_scope(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch try_catch(isolate);
+
+  v8::Local<v8::Value> val = val_h->global_val->Get(isolate);
+  if (val.IsEmpty() || !val->IsArrayBuffer() || val->IsSharedArrayBuffer()) {
+    write_error_frame(
+        out_err, -1, -1,
+        "Expected a non-shared ArrayBuffer to detach", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  v8::Local<v8::ArrayBuffer> ab = val.As<v8::ArrayBuffer>();
+  if (ab->WasDetached()) {
+    return MBT_V8_OK;
+  }
+  if (!ab->IsDetachable()) {
+    write_error_frame(out_err, -1, -1, "ArrayBuffer is not detachable", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  bool detached = false;
+  if (!ab->Detach(v8::Local<v8::Value>()).To(&detached) || !detached) {
+    if (try_catch.HasCaught() ||
+        is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+    write_error_frame(out_err, -1, -1, "Failed to detach ArrayBuffer", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  return MBT_V8_OK;
+}
+
 }  // extern "C"

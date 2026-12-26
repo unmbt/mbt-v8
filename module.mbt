@@ -147,6 +147,82 @@ fn ensure_esm_resolver() -> Unit {
 }
 
 ///|
+let context_module_resolver_slot : Map[Int32, Int32] = Map([])
+
+///|
+fn take_context_module_resolver(context_id : Int32) -> EsmResolverEntry? {
+  if context_module_resolver_slot.get(context_id) is Some(slot_id) {
+    context_module_resolver_slot.remove(context_id)
+    let entry = esm_resolver_registry.get(slot_id)
+    esm_resolver_registry.remove(slot_id)
+    entry
+  } else {
+    None
+  }
+}
+
+///|
+fn cleanup_context_module_resolver(context_id : Int32) -> Unit {
+  ignore(take_context_module_resolver(context_id))
+}
+
+///|
+/// Register a persistent per-`Context` module resolver used by dynamic
+/// `import()` expressions (and `import.meta.url`).
+///
+/// Modules resolved with `.ts` / `.mts` / `.cts` specifiers are automatically
+/// type-stripped via `unmbt/ts-strip`. The resolver closure is reclaimed in
+/// O(1) when `clear_module_resolver()`, `Context::dispose()`, or
+/// `Isolate::dispose()` is called.
+pub fn Context::set_module_resolver(
+  self : Context,
+  resolve : (String, String) -> (String, Bytes) raise V8Error,
+) -> Unit raise V8Error {
+  ensure_host_dispatcher()
+  ensure_esm_resolver()
+  let slot_id = alloc_esm_resolver_slot()
+  esm_resolver_registry[slot_id] = { resolve, }
+
+  let out_err = Ref(b"")
+  let status = mbt_v8_context_set_module_resolver(self.raw, slot_id, out_err)
+  if status != 0 {
+    esm_resolver_registry.remove(slot_id)
+    raise v8_error_from_status(status, out_err.val)
+  }
+
+  let prev_slot = context_module_resolver_slot.get(self.id)
+  context_module_resolver_slot[self.id] = slot_id
+  // Track context under isolate so Isolate::dispose() also frees this closure.
+  let iso_id = self.isolate.id
+  context_to_isolate[self.id] = iso_id
+  match isolate_context_map.get(iso_id) {
+    Some(set) => set[self.id] = ()
+    None => {
+      let set : Map[Int32, Unit] = Map([])
+      set[self.id] = ()
+      isolate_context_map[iso_id] = set
+    }
+  }
+  if prev_slot is Some(old_id) {
+    esm_resolver_registry.remove(old_id)
+  }
+}
+
+///|
+/// Remove any persistent module resolver attached to `self` and clear its
+/// dynamic module cache.
+pub fn Context::clear_module_resolver(self : Context) -> Unit {
+  let out_err = Ref(b"")
+  let status = mbt_v8_context_set_module_resolver(self.raw, 0, out_err)
+  if status == 0 {
+    cleanup_context_module_resolver(self.id)
+    if !host_registry.contains(self.id) {
+      host_cleanup_empty_slots(self.id)
+    }
+  }
+}
+
+///|
 /// Compile, instantiate, and evaluate an ECMAScript module graph inside `self`.
 ///
 /// - `resolve(referrer_specifier, requested_specifier)` returns
@@ -193,17 +269,13 @@ pub fn Context::eval_esm(
 }
 
 ///|
-fn Context::eval_esm_start_with_resolver(
+fn Context::eval_esm_start_with_slot(
   self : Context,
   entry_specifier : String,
   entry_js : Bytes,
-  resolve : (String, String) -> (String, Bytes) raise V8Error,
+  slot_id : Int32,
   timeout_ms : Int32,
 ) -> (V8Value, V8Value) raise V8Error {
-  let slot_id = alloc_esm_resolver_slot()
-  esm_resolver_registry[slot_id] = { resolve, }
-  defer esm_resolver_registry.remove(slot_id)
-
   let out_eval = Ref(mbt_v8_value_placeholder())
   let out_ns = Ref(mbt_v8_value_placeholder())
   let out_err = Ref(b"")
@@ -243,9 +315,28 @@ pub async fn Context::eval_esm_async(
   }
 
   self.run_serialized_async(timeout_ms, deadline => {
+    let slot_id = alloc_esm_resolver_slot()
+    esm_resolver_registry[slot_id] = { resolve, }
+    let prev_slot = Ref(0)
+    let installed_slot = mbt_v8_context_set_active_esm_slot(
+        self.raw,
+        slot_id,
+        prev_slot,
+      ) ==
+      0
+    defer {
+      if installed_slot {
+        let _ignored = Ref(0)
+        ignore(
+          mbt_v8_context_set_active_esm_slot(self.raw, prev_slot.val, _ignored),
+        )
+      }
+      esm_resolver_registry.remove(slot_id)
+    }
+
     let start_budget = remaining_budget_ms(deadline)
-    let (eval_val, ns_val) = self.eval_esm_start_with_resolver(
-      entry_specifier, entry_js, resolve, start_budget,
+    let (eval_val, ns_val) = self.eval_esm_start_with_slot(
+      entry_specifier, entry_js, slot_id, start_budget,
     )
     defer {
       eval_val.dispose()

@@ -77,7 +77,7 @@ test "parse_frontmatter parses inline and multiline YAML fields" {
 }
 
 ///|
-test "skip_reason enables Intl/Temporal and filters fixtures, unshipped features, and host hooks" {
+test "skip_reason enables Intl/Temporal/Realm/detach/dynamic-import and filters fixtures, unshipped features, and remaining host hooks" {
   let plain = @v8_test262.parse_frontmatter("")
   debug_inspect(
     @v8_test262.skip_reason("test/foo_FIXTURE.js", "", plain),
@@ -97,7 +97,7 @@ test "skip_reason enables Intl/Temporal and filters fixtures, unshipped features
   )
   debug_inspect(
     @v8_test262.skip_reason("test/detached.js", "", detach_meta),
-    content="Some(\"host:$262.detachArrayBuffer\")",
+    content="None",
   )
   let temporal_meta = @v8_test262.parse_frontmatter(
     "/*---\nfeatures: [Temporal]\n---*/",
@@ -119,7 +119,11 @@ test "skip_reason enables Intl/Temporal and filters fixtures, unshipped features
     @v8_test262.skip_reason(
       "test/realm.js", "const r = $262.createRealm();", plain,
     ),
-    content="Some(\"host:$262.createRealm\")",
+    content="None",
+  )
+  debug_inspect(
+    @v8_test262.skip_reason("test/agent.js", "$262.agent.start('');", plain),
+    content="Some(\"host:$262.agent\")",
   )
 }
 

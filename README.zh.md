@@ -6,24 +6,25 @@
 
 ## 核心特性
 
-- **直连薄 C++ Shim 架构**：`MoonBit -> C FFI -> 薄 C++ Shim -> V8`。省去中间 Rust 桥接层，所有 V8 栈上 RAII 对象（`HandleScope`、`TryCatch`、`Context::Scope`）均严格收敛在 C++ 侧，减少跨 FFI 次数。
-- **免本地编译 V8**：按当前系统与架构自动拉取预编译 `libv8_monolith` 静态库与头文件，无需安装 `depot_tools`、`gn` 或 `ninja`。
-- **完整 V8 JIT 开箱即用**：默认初始化 V8 多线程 Platform，自动启用 Ignition + Sparkplug + Maglev + TurboFan 完整编译管线。
-- **双 GC 安全生命周期**：通过带引用计数的 `MbtIsolate` 包装与 Slot ID 宿主回调分发机制，彻底避免 MoonBit 与 V8 回收顺序不一致导致的 UAF 与内存泄漏。
-- **原生集成 TypeScript 与字节码能力**：
-  - 集成纯 MoonBit [`ts_strip`](https://github.com/unmbt/ts_strip)，支持直接执行 `.ts` 且报错行号精确对齐。
-  - 支持 V8 **Code Cache** 字节码编译与加载（支持 `kEagerCompile` 脱源码运行）。
-  - 支持 V8 **Heap Snapshot** 堆快照，实现毫秒级冷启动。
+- **直连薄 C++20 Shim 架构**：`MoonBit -> C FFI -> 薄 C++20 Shim -> V8 15.9.128.73`。省去中间 Rust 桥接层，所有 V8 栈上 RAII 对象（`HandleScope`、`TryCatch`、`Context::Scope`、`Locker`）均严格收敛在 C++ 侧，零 Rust、零 Node.js 工具链依赖。
+- **免本地编译 V8**：按当前系统与架构自动拉取仓库内置纯 MoonBit [`v8-builder/`](./v8-builder/README.md) 可复现产出的预编译 `libv8_monolith` 静态库与头文件，无需安装 `depot_tools`、`gn` 或 `ninja`。
+- **完整 V8 15.9 JIT + 现代 Web 标准**：开箱启用 Ignition + Sparkplug + Maglev + TurboFan 完整编译管线、**内嵌 ICU `Intl`**（无需外部 `icudtl.dat`）、**`Temporal`**、**`WebAssembly`** 与 ES2025/2026 特性；全量 TC39 Test262 通过率达 **97.19%**（`52,591 / 54,111`，与 V8 官方 `d8` 的 `97.65%` 仅差 `0.46%`）。
+- **双 GC 安全生命周期与沙箱加固**：原子引用计数 `MbtIsolate` + Slot ID 宿主回调分发，支持单次求值 `timeout_ms` 看门狗强杀、`max_heap_mb` 堆与 `ArrayBuffer` 内存上限，通过三平台 ASan 与 Linux LSan（0 泄漏）门禁。
+- **原生集成 TypeScript、ESM、字节码与零拷贝互操作**：
+  - 集成纯 MoonBit [`ts-strip`](https://github.com/unmbt/ts-strip)，支持直接执行 `.ts` 且报错行号精确 1:1 对齐。
+  - 完整 ES 模块支持：静态 `import`/`export`、**动态 `import()`**、`import.meta.url`、Top-Level `await` 与 `moonbitlang/core/async` 异步事件循环。
+  - 支持跨 Realm（`Context::new_realm()` / `Context::global_object()`）、安全 `Context::detach_array_buffer()`、UTF-16 零转码快路径与零拷贝 `V8Buffer`（`std::shared_ptr<v8::BackingStore>`）。
+  - 支持 V8 **Code Cache**（`kEagerCompile` 脱源码运行）与 V8 **Heap Snapshot** 堆快照毫秒级冷启动。
 
 ## 平台支持
 
-仅支持 **MoonBit `native` 后端**。
+仅支持 **MoonBit `native` 后端**（V8 `15.9.128.73`，对齐 Chrome 159 Stable）。
 
 | 平台 | 架构 | 预编译 `libv8_monolith` | 状态 |
 | :--- | :--- | :--- | :--- |
-| macOS | `arm64` (Apple Silicon) | 提供 | 已支持 |
-| Linux | `x86_64` (glibc) | 提供 | 已支持 |
-| Windows | `x86_64` (MSVC) | 提供 | 已支持（Phase 0 已验证） |
+| macOS | `arm64` (Apple Silicon) | 提供（`~29 MB`） | CI 与 ASan 已验证 |
+| Linux | `x86_64` (glibc) | 提供（`~35 MB`） | CI 与 ASan/LSan 已验证 |
+| Windows | `x86_64` (MSVC) | 提供（`~62 MB`） | CI 与 ASan 已验证 |
 
 > **macOS 分发提示**：本地开发期未签名的二进制默认可直接运行 V8 JIT；若发布时启用了 Hardened Runtime 代码签名，请在 entitlements 中加入 `com.apple.security.cs.allow-jit`。
 
@@ -145,6 +146,29 @@ moon run --release test262/cmd/main -- language/expressions/addition built-ins/J
 # 运行跨平台 AddressSanitizer 内存安全门禁（Linux LSan / macOS Clang / Windows MSVC）
 moonx scripts/run_asan.mbtx
 ```
+
+## 与其他 MoonBit JS 引擎绑定对比
+
+目前 MoonBit Native 生态中有三个活跃的 JS 引擎绑定项目，各自定位与架构取舍不同：**`unmbt/v8`（`mbt-v8`）**、[`justjavac/moonbit-quickjs`](https://github.com/justjavac/moonbit-quickjs) 与 [`mizchi/v8.mbt`](https://github.com/mizchi/v8-mbt)（`mizchi/v8-mbt` 重定向至 `mizchi/v8.mbt`）。
+
+| 对比维度 | `unmbt/v8`（`mbt-v8`） | `justjavac/moonbit-quickjs` | `mizchi/v8.mbt` |
+| :--- | :--- | :--- | :--- |
+| **底层引擎** | **V8 `15.9.128.73`**（完整 JIT：Ignition / Sparkplug / Maglev / TurboFan） | **QuickJS**（纯解释器，无 JIT） | **V8**（经由 `rusty_v8`，完整 JIT） |
+| **桥接架构与工具链** | 薄 C++20 Shim + 预编译 `libv8_monolith`（**零 Rust、零 Node.js 依赖**） | 直接内嵌 QuickJS C 源码经 `native-stub` 编译（**零外部下载**） | MoonBit -> C FFI -> Rust C ABI 桥接层 -> `rusty_v8`（源码/本地构建需 Rust 工具链，消费端用 Node `.mjs` 脚本配置） |
+| **体积与接入成本** | 预编译静态库（~29–62 MB），一条 `moonx scripts/fetch_v8.mbtx --configure` 完成接入 | 极致轻量（<1 MB），`moon add` 后直接编译，无需额外拉取产物 | 产物较大，需下载桥接库或通过 `setup-consumer.mjs` / `just bootstrap` 构建 |
+| **语言与 Web 标准** | ES2025/2026 + **内嵌 ICU `Intl`**（无外部 `icudtl.dat`）+ **`Temporal`** + **`WebAssembly`** + 静态/动态 `import()` + `import.meta.url` + 跨 Realm（`new_realm`） | 核心 ES2023/2024 + ESM 加载器（不含内嵌 ICU `Intl`、`Temporal`、`WebAssembly`；Windows 下关闭 Atomics） | 现代 V8 ES 标准 + `eval_module_*` + 预加载动态 `import()` |
+| **TC39 Test262 验证** | 全量实测 **97.19%**（`52,591 / 54,111`，V8 官方 `d8` 为 `97.65%`） | 内置 Test262 Runner（QuickJS 规范覆盖） | 无内置 Test262 一致性套件 |
+| **TypeScript 支持** | **内置**纯 MoonBit `unmbt/ts-strip`（`eval_ts`、`.ts` ESM、报错行号 1:1 对齐） | 未内置 | 未内置 |
+| **字节码 / 快照 / 零拷贝** | **V8 Code Cache**（`kEagerCompile` 脱源码）+ **Heap Snapshot** + UTF-16 零转码快路径 + 零拷贝 `V8Buffer`（`BackingStore`） | QuickJS 字节码 + `ArrayBuffer` detach + JSON 宿主回调 | `SnapshotBuilder` / `RuntimeImage` + Deno 风格异步 Ops |
+| **异步与运行时层** | 精简核心 `moonbitlang/core/async` Promise / TLA / `setTimeout` / `setInterval` 桥接 | 同步执行 + 中断标记（由宿主自建事件循环） | 内置 Deno-core 风格异步 Ops 队列、资源表、最小 `Deno` / `Node`（`process`/`Buffer`）兼容层与 `oden` CLI |
+| **沙箱与内存安全** | 单次 `timeout_ms` 看门狗、`max_heap_mb`（JS 堆 + `ArrayBuffer::Allocator`）、三平台 ASan + Linux LSan 零泄漏验证 | 中断标记 + `new_context_with_intrinsics` 内置对象白名单 + `scope()` 显式作用域 | V8 `Isolate` 生命周期 + Rust 桥接层所有权管理 |
+| **开源协议** | **MIT** | **MIT** | **Apache-2.0** |
+
+### 不同场景应该怎么选？
+
+- **选 `unmbt/v8`（`mbt-v8`）**：需要 **V8 完整 JIT 高性能**、希望 **完全不引入 Rust / Node.js 工具链**、需要开箱即用的 **TypeScript 执行**（行号精确对齐）、完整现代标准（**内嵌 ICU `Intl`、`Temporal`、`WebAssembly`、动态 `import()`、跨 Realm**）、**Code Cache / Heap Snapshot 冷启动加速**、**零拷贝 `V8Buffer`**，或需要对不可信脚本做严格 **`timeout_ms` + `max_heap_mb` 沙箱隔离**，且偏好 **MIT** 协议时。
+- **选 `justjavac/moonbit-quickjs`**：更看重 **极小的二进制体积与低内存占用**、希望 **`moon add` 零下载开箱编译**，或需要按需裁剪内建对象白名单（`new_context_with_intrinsics`），而对 JIT 算力、`Intl` / `Temporal` / `WebAssembly` 没有强需求的场景（如轻量 CLI 插件、规则/配置脚本、嵌入式工具）。
+- **选 `mizchi/v8.mbt`**：想要现成的 **Deno-core 风格运行时脚手架**（内置异步 Ops 队列、资源表、最小 `Deno`/`Node` 兼容层如 `process`/`Buffer`/`Deno.sleep` 或 `oden` CLI 生态），并且可以接受引入 Rust/`rusty_v8` 桥接层与 **Apache-2.0** 协议时。
 
 ## 开源协议
 

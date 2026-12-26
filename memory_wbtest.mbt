@@ -232,3 +232,62 @@ async test "Closed-loop: disposed eval_js_async leaks zero async locks & eval_es
   })
   assert_eq(esm_resolver_registry.length(), base_esm)
 }
+
+///|
+test "H1 + M2 + M3: module resolver cleanup after failed register_fn, new_realm disposal, and disposed clear_module_resolver" {
+  let base_iso = mbt_v8_live_isolates()
+  let base_ctx = mbt_v8_live_contexts()
+  let base_val = mbt_v8_live_values()
+  let base_esm = esm_resolver_registry.length()
+  let base_mod_map = context_module_resolver_slot.length()
+  let base_iso_map = isolate_context_map.length()
+  let base_ctx_iso = context_to_isolate.length()
+
+  // H1: set_module_resolver + failed first register_fn must NOT unlink context from isolate_context_map
+  {
+    let iso = Isolate::new()
+    let ctx = Context::new(iso)
+    ctx.set_module_resolver((_r, _s) => ("./m.js", b"export default 1;"))
+    // Make globalThis non-extensible so register_fn fails on the first registration
+    ignore(ctx.eval_js("Object.preventExtensions(globalThis)"))
+    try ctx.register_fn("blocked", _args => "nope") catch {
+      _ => ()
+    } noraise {
+      _ => ()
+    }
+    // Disposing only iso must still reclaim ctx's module resolver slot!
+    iso.dispose()
+    ctx.dispose()
+  }
+  assert_eq(esm_resolver_registry.length(), base_esm)
+  assert_eq(context_module_resolver_slot.length(), base_mod_map)
+  assert_eq(isolate_context_map.length(), base_iso_map)
+  assert_eq(context_to_isolate.length(), base_ctx_iso)
+
+  // M2: Repeated new_realm() + cross-realm global access + parent dispose leaves zero live handles
+  {
+    let iso = Isolate::new()
+    let parent = Context::new(iso)
+    let children : Array[Context] = []
+    for i in 0..<10 {
+      let child = parent.new_realm()
+      let g = child.global_object()
+      ignore(child.eval_js("globalThis.id = \{i}"))
+      g.dispose()
+      children.push(child)
+    }
+    // Dispose parent BEFORE children (verifies shared Symbol token does not leak parent NativeContext)
+    parent.dispose()
+    for c in children {
+      assert_eq(c.eval_js("typeof globalThis.id"), "number")
+      c.dispose()
+    }
+    iso.dispose()
+  }
+
+  assert_eq(mbt_v8_live_isolates(), base_iso)
+  assert_eq(mbt_v8_live_contexts(), base_ctx)
+  assert_eq(mbt_v8_live_values(), base_val)
+  assert_eq(esm_resolver_registry.length(), base_esm)
+  assert_eq(context_module_resolver_slot.length(), base_mod_map)
+}

@@ -191,6 +191,23 @@ pub fn Context::new(isolate : Isolate) -> Context raise V8Error {
 }
 
 ///|
+/// Create a sibling JavaScript Realm (`Context`) in the same `Isolate` that
+/// shares `self`'s V8 security token, allowing direct cross-realm property
+/// access via `Context::global_object()`. Unrelated `Context::new(isolate)`
+/// instances continue to keep distinct V8 security tokens.
+pub fn Context::new_realm(self : Context) -> Context raise V8Error {
+  let ctx_id = alloc_next_id(next_context_id, active_context_ids)
+  let out_ctx = Ref(mbt_v8_context_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_context_new_realm(self.raw, ctx_id, out_ctx, out_err)
+  if status != 0 {
+    active_context_ids.remove(ctx_id)
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_ctx.val, isolate: self.isolate, id: ctx_id, }
+}
+
+///|
 /// Scoped helper that creates a `Context` inside `isolate`, runs `f`, and
 /// deterministically calls `dispose()` on exit.
 pub fn[T] Context::with_new(
@@ -210,6 +227,27 @@ pub fn[T] Context::with_new(
 pub fn Context::dispose(self : Context) -> Unit {
   ignore(self.isolate)
   mbt_v8_context_dispose(self.raw)
+}
+
+///|
+/// Explicitly drain V8's microtask queue within `self`, optionally bounded by
+/// `timeout_ms`. Unlike `Isolate::perform_microtask_checkpoint()`, this enforces
+/// a watchdog timeout so infinite microtask loops unwind cleanly with
+/// `V8Error::ExecutionTerminated`.
+pub fn Context::perform_microtask_checkpoint(
+  self : Context,
+  timeout_ms? : Int32,
+) -> Unit raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
+  let out_err = Ref(b"")
+  let status = mbt_v8_context_perform_microtask_checkpoint(
+    self.raw,
+    t_ms,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
 }
 
 ///|

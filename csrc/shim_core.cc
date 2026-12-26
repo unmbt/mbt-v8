@@ -287,6 +287,9 @@ int32_t mbt_v8_isolate_new(
   }
   core->isolate = isolate;
   isolate->SetData(0, core);
+  isolate->SetHostImportModuleDynamicallyCallback(v8_dynamic_import_callback);
+  isolate->SetHostInitializeImportMetaObjectCallback(
+      v8_init_import_meta_callback);
   if (max_heap_bytes > 0) {
     v8::Locker locker(isolate);
     v8::Isolate::Scope isolate_scope(isolate);
@@ -471,6 +474,80 @@ int32_t mbt_v8_context_new(
       write_error_frame(out_err, -1, -1, "Failed to create V8 Context", "");
       return MBT_V8_ERR_INTERNAL;
     }
+    local_ctx->SetEmbedderData(1, v8::Integer::New(isolate, context_id));
+    ctx_core->global_ctx.Reset(isolate, local_ctx);
+  }
+
+  core->retain();
+  ctx_core->iso_core = core;
+  {
+    std::lock_guard<std::mutex> lock(core->contexts_mu);
+    core->contexts[context_id] = ctx_core;
+  }
+  g_live_contexts.fetch_add(1, std::memory_order_relaxed);
+
+  auto *ctx_h = static_cast<MbtContextHandle *>(
+      moonbit_make_external_object(mbt_context_finalizer, sizeof(MbtContextHandle)));
+  ctx_h->ctx_core = ctx_core;
+  ctx_h->is_owner = true;
+  ctx_h->released = false;
+  replace_obj_ref(out_context, ctx_h);
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_new_realm(
+    void *parent_context_handle,
+    int32_t context_id,
+    void **out_context,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *parent_ctx_core = nullptr;
+  if (!validate_context_handle(parent_context_handle, &parent_ctx_core, out_err)) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
+  MbtIsolateCore *core = parent_ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin parent_pin(parent_ctx_core);
+  v8::Isolate *isolate = core->isolate;
+
+  auto *ctx_core = new MbtContextCore();
+  ctx_core->context_id = context_id;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
+    v8::Local<v8::Context> parent_ctx = parent_ctx_core->global_ctx.Get(isolate);
+    v8::Local<v8::Context> local_ctx = v8::Context::New(isolate);
+    if (local_ctx.IsEmpty() || try_catch.HasCaught() ||
+        is_terminated_or_requested(core, isolate, try_catch)) {
+      delete ctx_core;
+      if (is_terminated_or_requested(core, isolate, try_catch)) {
+        return write_termination_error(core, out_err);
+      }
+      if (try_catch.HasCaught()) {
+        write_error_frame(
+            out_err, -1, -1,
+            v8_value_to_std_string(isolate, try_catch.Exception()), "");
+        return MBT_V8_ERR_RUNTIME;
+      }
+      write_error_frame(out_err, -1, -1, "Failed to create V8 Realm Context", "");
+      return MBT_V8_ERR_INTERNAL;
+    }
+    // M2 fix: Use a lightweight shared v8::Symbol security token instead of
+    // copying parent_ctx's default NativeContext token (which would pin the
+    // entire parent NativeContext alive while any child realm exists).
+    v8::Local<v8::Value> token = parent_ctx->GetSecurityToken();
+    if (token.IsEmpty() || !token->IsSymbol()) {
+      token = v8::Symbol::New(isolate);
+      parent_ctx->SetSecurityToken(token);
+    }
+    local_ctx->SetSecurityToken(token);
+    local_ctx->SetEmbedderData(1, v8::Integer::New(isolate, context_id));
     ctx_core->global_ctx.Reset(isolate, local_ctx);
   }
 

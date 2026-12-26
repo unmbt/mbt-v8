@@ -188,24 +188,49 @@ async fn collect_test_files_into(path : String, out : Array[String]) -> Unit {
 /// Uses a null-prototype state object so tests that define setters on
 /// `Object.prototype` or `Array.prototype` cannot break async `print()` capture.
 let host_shim_js : String =
-  #|globalThis.__test262_state = Object.create(null);
-  #|globalThis.__test262_state.done = false;
-  #|globalThis.__test262_state.failure = "";
-  #|globalThis.__test262_state.log = "";
-  #|globalThis.print = function(msg) {
-  #|  const text = String(msg);
-  #|  const st = globalThis.__test262_state;
-  #|  if (text.startsWith("Test262:AsyncTestFailure:")) {
-  #|    if (!st.failure) st.failure = text;
-  #|  } else if (text === "Test262:AsyncTestComplete") {
-  #|    st.done = true;
-  #|  }
-  #|  st.log = st.log ? st.log + " | " + text : text;
-  #|};
-  #|globalThis.$262 = {
-  #|  global: globalThis,
-  #|  evalScript: function(code) { return (0, eval)(code); },
-  #|};
+  #|(function() {
+  #|  const _evalScript = globalThis.__mbt_eval_script;
+  #|  const _detachAB = globalThis.__mbt_detach_ab;
+  #|  const _createRealm = globalThis.__mbt_create_realm;
+  #|  const _String = String;
+  #|  const _startsWith = String.prototype.startsWith;
+  #|  const _defineProperty = Object.defineProperty;
+  #|  delete globalThis.__mbt_eval_script;
+  #|  delete globalThis.__mbt_detach_ab;
+  #|  delete globalThis.__mbt_create_realm;
+  #|  const state = Object.create(null);
+  #|  state.done = false;
+  #|  state.failure = "";
+  #|  state.log = "";
+  #|  _defineProperty(globalThis, "__test262_state", {
+  #|    value: state,
+  #|    writable: false,
+  #|    enumerable: false,
+  #|    configurable: false,
+  #|  });
+  #|  globalThis.print = function(msg) {
+  #|    const text = _String(msg);
+  #|    if (_startsWith.call(text, "Test262:AsyncTestFailure:")) {
+  #|      if (!state.failure) state.failure = text;
+  #|    } else if (text === "Test262:AsyncTestComplete") {
+  #|      state.done = true;
+  #|    }
+  #|    state.log = state.log ? state.log + " | " + text : text;
+  #|  };
+  #|  globalThis.$262 = {
+  #|    global: globalThis,
+  #|    evalScript: function(code) {
+  #|      return _evalScript(code);
+  #|    },
+  #|    detachArrayBuffer: function(ab) {
+  #|      return _detachAB(ab);
+  #|    },
+  #|    createRealm: function() {
+  #|      const childGlobal = _createRealm();
+  #|      return childGlobal.$262;
+  #|    },
+  #|  };
+  #|})();
   #|
 
 ///|
@@ -262,17 +287,49 @@ fn check_async_output(ctx : @v8.Context, timeout_ms : Int32) -> String? {
 }
 
 ///|
+fn is_within_root(root : String, candidate : String) -> Bool {
+  if root.length() == 0 || root == "." {
+    return !candidate.has_prefix("..") && !candidate.has_prefix("/")
+  }
+  let norm_root = normalize_path(root)
+  let norm_cand = normalize_path(candidate)
+  norm_cand == norm_root || norm_cand.has_prefix(norm_root + "/")
+}
+
+///|
 /// Preloads relative ESM fixture dependencies from disk into an in-memory map
 /// because V8's `ResolveModuleCallback` is synchronous.
 async fn preload_module_graph(
   entry_path : String,
   entry_source : Bytes,
   cache : Map[String, Bytes],
+  root_dir~ : String = "",
+  include_dir_fixtures~ : Bool = false,
 ) -> Unit {
   let visited : Map[String, Unit] = Map([])
-  let queue : Array[(String, Bytes)] = [
-    (normalize_path(entry_path), entry_source),
-  ]
+  let entry_norm = normalize_path(entry_path)
+  let confine_root = if root_dir.length() > 0 &&
+    is_within_root(root_dir, entry_norm) {
+    normalize_path(root_dir)
+  } else {
+    dir_name(entry_norm)
+  }
+  let queue : Array[(String, Bytes)] = [(entry_norm, entry_source)]
+  if include_dir_fixtures {
+    let dir = dir_name(entry_norm)
+    if @fs.exists(dir) {
+      let entries = @fs.readdir(dir) catch { _ => [] }
+      for name in entries {
+        if name.has_suffix(".js") && name.contains("_FIXTURE") {
+          let full = normalize_path(join_path(dir, name))
+          if !visited.contains(full) && is_within_root(confine_root, full) {
+            let dep_bytes = @fs.read_binary(full) catch { _ => continue }
+            queue.push((full, dep_bytes))
+          }
+        }
+      }
+    }
+  }
   while queue.length() > 0 {
     let (cur_path, cur_bytes) = queue.remove(0)
     if visited.contains(cur_path) {
@@ -289,7 +346,7 @@ async fn preload_module_graph(
       let mut idx = 0
       while idx < trimmed.length() {
         let ch = trimmed[idx]
-        if ch == '\'' || ch == '"' {
+        if ch == '\'' || ch == '"' || ch == '`' {
           let quote = ch
           let start = idx + 1
           let mut end = start
@@ -300,7 +357,9 @@ async fn preload_module_graph(
             let spec = trimmed[start:end].to_owned()
             if spec.has_prefix("./") || spec.has_prefix("../") {
               let resolved = resolve_relative_specifier(cur_path, spec)
-              if !visited.contains(resolved) && @fs.exists(resolved) {
+              if !visited.contains(resolved) &&
+                is_within_root(confine_root, resolved) &&
+                @fs.exists(resolved) {
                 let dep_bytes = @fs.read_binary(resolved) catch {
                   _ => continue
                 }
@@ -317,6 +376,74 @@ async fn preload_module_graph(
       }
     }
   }
+}
+
+///|
+fn install_host_262(
+  iso : @v8.Isolate,
+  ctx : @v8.Context,
+  child_contexts : Array[@v8.Context],
+  eval_script_depth : Ref[Int32],
+  timeout_ms : Int32,
+  resolver : ((String, String) -> (String, Bytes) raise @v8.V8Error)?,
+) -> Unit raise @v8.V8Error {
+  if resolver is Some(res_fn) {
+    ctx.set_module_resolver(res_fn)
+  }
+  ctx.register_value_fn("__mbt_eval_script", (inner_ctx, args) => {
+    if args.length() < 1 {
+      return inner_ctx.undefined()
+    }
+    if eval_script_depth.val >= 32 {
+      raise @v8.V8Error::RuntimeError(
+        message="RangeError: Maximum $262.evalScript recursion depth exceeded",
+        stack="",
+        line=-1,
+        column=-1,
+      )
+    }
+    eval_script_depth.val += 1
+    defer {
+      eval_script_depth.val -= 1
+    }
+    let src = args[0].to_string(inner_ctx)
+    inner_ctx.eval_value(src, filename="<evalScript>", timeout_ms~)
+  })
+  ctx.register_value_fn("__mbt_detach_ab", (inner_ctx, args) => {
+    if args.length() < 1 {
+      raise @v8.V8Error::InvalidArgument(
+        message="TypeError: detachArrayBuffer requires an ArrayBuffer argument",
+      )
+    }
+    inner_ctx.detach_array_buffer(args[0]) catch {
+      @v8.V8Error::InvalidArgument(message~) =>
+        raise @v8.V8Error::InvalidArgument(message="TypeError: \{message}")
+      other => raise other
+    }
+    inner_ctx.undefined()
+  })
+  ctx.register_value_fn("__mbt_create_realm", (inner_ctx, _args) => {
+    if child_contexts.length() >= 64 {
+      raise @v8.V8Error::RuntimeError(
+        message="RangeError: Too many child realms created in test",
+        stack="",
+        line=-1,
+        column=-1,
+      )
+    }
+    let child = inner_ctx.new_realm()
+    child_contexts.push(child)
+    install_host_262(
+      iso, child, child_contexts, eval_script_depth, timeout_ms, resolver,
+    )
+    child.global_object()
+  })
+  let shim_val = ctx.eval_value(
+    host_shim_js,
+    filename="<test262-shim>",
+    timeout_ms~,
+  )
+  shim_val.dispose()
 }
 
 ///|
@@ -382,10 +509,65 @@ async fn run_variant(
       return Some("failed to create Context: \{err}")
     }
   }
-  defer ctx.dispose()
+  let child_contexts : Array[@v8.Context] = []
+  defer {
+    for child in child_contexts {
+      child.dispose()
+    }
+    ctx.dispose()
+  }
 
+  let code = if strict && !is_raw && !is_module {
+    "\"use strict\";\n\{source}"
+  } else {
+    source
+  }
+
+  let norm_path = normalize_path(path)
+  let needs_dynamic_import = source.contains("import(")
+  let mod_cache : Map[String, Bytes] = Map([])
+  let test262_root = dir_name(normalize_path(harness.harness_dir))
+  if is_module || needs_dynamic_import {
+    preload_module_graph(
+      norm_path,
+      @utf8.encode(code),
+      mod_cache,
+      root_dir=test262_root,
+      include_dir_fixtures=needs_dynamic_import,
+    )
+  }
+  let make_esm_resolver : () -> (String, String) -> (String, Bytes) raise @v8.V8Error = () => {
+    (referrer, requested) => {
+      let base_ref = if referrer.length() > 0 && !referrer.has_prefix("<") {
+        referrer
+      } else {
+        norm_path
+      }
+      let resolved = resolve_relative_specifier(base_ref, requested)
+      match mod_cache.get(resolved) {
+        Some(bytes) => (resolved, bytes)
+        None =>
+          raise @v8.ModuleError(
+            message="SyntaxError: Module not found: \{requested}",
+            stack="",
+            line=-1,
+            column=-1,
+          )
+      }
+    }
+  }
+  let dyn_resolver : ((String, String) -> (String, Bytes) raise @v8.V8Error)? = if is_module ||
+    needs_dynamic_import {
+    Some(make_esm_resolver())
+  } else {
+    None
+  }
+
+  let eval_script_depth : Ref[Int32] = Ref(0)
   if !is_raw {
-    ignore(ctx.eval_js(host_shim_js, filename="<test262-shim>", timeout_ms~)) catch {
+    install_host_262(
+      iso, ctx, child_contexts, eval_script_depth, timeout_ms, dyn_resolver,
+    ) catch {
       err => return Some("harness shim threw: \{err}")
     }
     let harness_files : Array[String] = ["assert.js", "sta.js"]
@@ -401,65 +583,42 @@ async fn run_variant(
       let content = harness.load(name) catch {
         err => return Some("failed to load harness \{name}: \{err}")
       }
-      ignore(ctx.eval_js(content, filename=name, timeout_ms~)) catch {
+      let hval = ctx.eval_value(content, filename=name, timeout_ms~) catch {
         err => return Some("harness \{name} threw: \{err}")
       }
+      hval.dispose()
       if name == "sta.js" {
-        ignore(
-          ctx.eval_js(
-            (
-              #|if (typeof Test262Error === 'function') {
-              #|  function _Test262Error(message) {
-              #|    const err = new Error(message || "");
-              #|    err.name = "Test262Error";
-              #|    Object.setPrototypeOf(err, _Test262Error.prototype);
-              #|    return err;
-              #|  }
-              #|  Object.setPrototypeOf(_Test262Error.prototype, Error.prototype);
-              #|  _Test262Error.prototype.constructor = _Test262Error;
-              #|  _Test262Error.prototype.toString = function() {
-              #|    return "Test262Error: " + this.message;
-              #|  };
-              #|  _Test262Error.thrower = function(message) {
-              #|    throw new _Test262Error(message);
-              #|  };
-              #|  globalThis.Test262Error = _Test262Error;
-              #|}
-            ),
-            filename="<test262-tag>",
-            timeout_ms~,
-          ) catch {
-            _ => ""
-          },
-        )
+        let tag_val = ctx.eval_value(
+          (
+            #|if (typeof Test262Error === 'function') {
+            #|  function _Test262Error(message) {
+            #|    const err = new Error(message || "");
+            #|    err.name = "Test262Error";
+            #|    Object.setPrototypeOf(err, _Test262Error.prototype);
+            #|    return err;
+            #|  }
+            #|  Object.setPrototypeOf(_Test262Error.prototype, Error.prototype);
+            #|  _Test262Error.prototype.constructor = _Test262Error;
+            #|  _Test262Error.prototype.toString = function() {
+            #|    return "Test262Error: " + this.message;
+            #|  };
+            #|  _Test262Error.thrower = function(message) {
+            #|    throw new _Test262Error(message);
+            #|  };
+            #|  globalThis.Test262Error = _Test262Error;
+            #|}
+          ),
+          filename="<test262-tag>",
+          timeout_ms~,
+        ) catch {
+          _ => ctx.undefined() catch { _ => continue }
+        }
+        tag_val.dispose()
       }
     }
-  }
-
-  let code = if strict && !is_raw && !is_module {
-    "\"use strict\";\n\{source}"
-  } else {
-    source
-  }
-
-  let norm_path = normalize_path(path)
-  let mod_cache : Map[String, Bytes] = Map([])
-  if is_module {
-    preload_module_graph(norm_path, @utf8.encode(code), mod_cache)
-  }
-  let make_esm_resolver : () -> (String, String) -> (String, Bytes) raise @v8.V8Error = () => {
-    (referrer, requested) => {
-      let resolved = resolve_relative_specifier(referrer, requested)
-      match mod_cache.get(resolved) {
-        Some(bytes) => (resolved, bytes)
-        None =>
-          raise @v8.ModuleError(
-            message="SyntaxError: Module not found: \{requested}",
-            stack="",
-            line=-1,
-            column=-1,
-          )
-      }
+  } else if dyn_resolver is Some(res_fn) {
+    ctx.set_module_resolver(res_fn) catch {
+      err => return Some("failed to set module resolver: \{err}")
     }
   }
 
@@ -534,22 +693,34 @@ async fn run_variant(
 
         let eval_err : @v8.V8Error? = if is_module {
           try {
-            ignore(
-              ctx.eval_esm(
-                norm_path,
-                @utf8.encode(code),
-                make_esm_resolver(),
-                timeout_ms~,
-              ),
-            )
+            if is_async {
+              ignore(
+                ctx.eval_esm_async(
+                  norm_path,
+                  @utf8.encode(code),
+                  make_esm_resolver(),
+                  timeout_ms~,
+                ),
+              )
+            } else {
+              ignore(
+                ctx.eval_esm(
+                  norm_path,
+                  @utf8.encode(code),
+                  make_esm_resolver(),
+                  timeout_ms~,
+                ),
+              )
+            }
             None
           } catch {
             err => Some(err)
           }
         } else {
           try {
-            ignore(ctx.eval_js(code, filename=norm_path, timeout_ms~))
-            iso.perform_microtask_checkpoint()
+            let v = ctx.eval_value(code, filename=norm_path, timeout_ms~)
+            v.dispose()
+            ctx.perform_microtask_checkpoint(timeout_ms~)
             None
           } catch {
             err => Some(err)
@@ -589,23 +760,40 @@ async fn run_variant(
       }
     None => {
       if is_module {
-        ignore(
-          ctx.eval_esm(
-            norm_path,
-            @utf8.encode(code),
-            make_esm_resolver(),
-            timeout_ms~,
-          ),
-        ) catch {
-          err => {
-            handle_err_reset(err)
-            return Some("\{err}")
+        if is_async {
+          ignore(
+            ctx.eval_esm_async(
+              norm_path,
+              @utf8.encode(code),
+              make_esm_resolver(),
+              timeout_ms~,
+            ),
+          ) catch {
+            err => {
+              handle_err_reset(err)
+              return Some("\{err}")
+            }
+          }
+        } else {
+          ignore(
+            ctx.eval_esm(
+              norm_path,
+              @utf8.encode(code),
+              make_esm_resolver(),
+              timeout_ms~,
+            ),
+          ) catch {
+            err => {
+              handle_err_reset(err)
+              return Some("\{err}")
+            }
           }
         }
       } else {
         try {
-          ignore(ctx.eval_js(code, filename=norm_path, timeout_ms~))
-          iso.perform_microtask_checkpoint()
+          let v = ctx.eval_value(code, filename=norm_path, timeout_ms~)
+          v.dispose()
+          ctx.perform_microtask_checkpoint(timeout_ms~)
         } catch {
           err => {
             handle_err_reset(err)

@@ -584,4 +584,34 @@ int32_t mbt_v8_value_to_bytes(
   return MBT_V8_ERR_INVALID_ARG;
 }
 
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_global_object(
+    void *context_handle,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  if (!validate_context_handle(context_handle, &ctx_core, out_err)) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+
+  v8::Global<v8::Value> *global_val = nullptr;
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Local<v8::Object> global_obj = context->Global();
+    global_val = new v8::Global<v8::Value>(isolate, global_obj);
+  }
+
+  replace_obj_ref(out_value,
+                  make_value_handle(core, global_val, MBT_V8_VAL_OBJECT));
+  return MBT_V8_OK;
+}
+
 }  // extern "C"

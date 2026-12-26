@@ -66,6 +66,15 @@ extern "c" fn mbt_v8_context_new(
 ) -> Int32 = "mbt_v8_context_new"
 
 ///|
+#borrow(parent_context_handle, out_context, out_err)
+extern "c" fn mbt_v8_context_new_realm(
+  parent_context_handle : RawContext,
+  context_id : Int32,
+  out_context : Ref[RawContext],
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_new_realm"
+
+///|
 #borrow(context_handle)
 extern "c" fn mbt_v8_context_dispose(context_handle : RawContext) -> Unit = "mbt_v8_context_dispose"
 
@@ -235,6 +244,38 @@ extern "c" fn mbt_v8_create_snapshot(
 extern "c" fn mbt_v8_set_esm_resolver(
   resolver : FuncRef[(Int32, Int32, Bytes, Bytes) -> Bytes],
 ) -> Unit = "mbt_v8_set_esm_resolver"
+
+///|
+#borrow(context_handle, out_value, out_err)
+extern "c" fn mbt_v8_context_global_object(
+  context_handle : RawContext,
+  out_value : Ref[RawValue],
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_global_object"
+
+///|
+#borrow(context_handle, value_handle, out_err)
+extern "c" fn mbt_v8_context_detach_array_buffer(
+  context_handle : RawContext,
+  value_handle : RawValue,
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_detach_array_buffer"
+
+///|
+#borrow(context_handle, out_err)
+extern "c" fn mbt_v8_context_set_module_resolver(
+  context_handle : RawContext,
+  resolver_slot_id : Int32,
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_set_module_resolver"
+
+///|
+#borrow(context_handle, out_prev_slot_id)
+extern "c" fn mbt_v8_context_set_active_esm_slot(
+  context_handle : RawContext,
+  resolver_slot_id : Int32,
+  out_prev_slot_id : Ref[Int32],
+) -> Int32 = "mbt_v8_context_set_active_esm_slot"
 
 ///|
 #borrow(context_handle, entry_specifier_utf8, entry_source_utf8, out_result_utf8, out_err)

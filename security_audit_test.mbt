@@ -170,3 +170,277 @@ async test "adversarial: eval_js_async resists prototype pollution, hides intern
   ctx.dispose()
   iso.dispose()
 }
+
+///|
+test "adversarial: dynamic import() re-entrant dispose, clear_module_resolver, failed rollback, and timeout eviction" {
+  // 1. C1: Re-entrant ctx.dispose() inside dynamic import() resolver must not crash or hang
+  {
+    let iso = @v8.Isolate::new()
+    let ctx = @v8.Context::new(iso)
+    ctx.set_module_resolver((_ref, _spec) => {
+      ctx.dispose()
+      ("./a.js", b"export default 1;")
+    })
+    let res = ctx.eval_js(
+      (
+        #|let status = 'pending';
+        #|import('./a.js').then(() => { status = 'ok'; }, (e) => { status = 'err:' + e.message; });
+        #|'launched'
+      ),
+    )
+    assert_eq(res, "launched")
+    iso.perform_microtask_checkpoint()
+    iso.dispose()
+  }
+
+  // 2. C3: Re-entrant clear_module_resolver() during multi-hop dynamic import() must not resurrect cache entries
+  {
+    let iso = @v8.Isolate::new()
+    let ctx = @v8.Context::new(iso)
+    let calls = Ref(0)
+    ctx.set_module_resolver((_ref, spec) => {
+      calls.val += 1
+      if spec == "./entry.js" {
+        ("./entry.js", b"import { x } from './dep.js'; export default x;")
+      } else {
+        ctx.clear_module_resolver()
+        ("./dep.js", b"export const x = 42;")
+      }
+    })
+    ignore(
+      ctx.eval_js(
+        (
+          #|globalThis.outcome = 'pending';
+          #|import('./entry.js').then(
+          #|  () => { globalThis.outcome = 'resolved'; },
+          #|  (e) => { globalThis.outcome = 'rejected:' + e.message; }
+          #|);
+        ),
+      ),
+    )
+    ctx.perform_microtask_checkpoint(timeout_ms=1000)
+    assert_true(ctx.eval_js("globalThis.outcome").has_prefix("rejected:"))
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  // 3. C3: Failed dynamic import rollback leaves zero stale edges so retrying with fixed source succeeds
+  {
+    let iso = @v8.Isolate::new()
+    let ctx = @v8.Context::new(iso)
+    let attempt = Ref(0)
+    ctx.set_module_resolver((_ref, spec) => {
+      if spec == "./parent.js" {
+        ("./parent.js", b"import { v } from './child.js'; export default v;")
+      } else if spec == "./child.js" {
+        attempt.val += 1
+        if attempt.val == 1 {
+          // First attempt fails with syntax error
+          ("./child.js", b"export const v = @@@;")
+        } else {
+          // Second attempt succeeds with valid module
+          ("./child.js", b"export const v = 'recovered';")
+        }
+      } else {
+        raise @v8.ModuleError(message="not found", stack="", line=-1, column=-1)
+      }
+    })
+    ignore(
+      ctx.eval_js(
+        (
+          #|globalThis.first = '';
+          #|globalThis.second = '';
+          #|import('./parent.js').catch((e) => {
+          #|  globalThis.first = e.name;
+          #|  return import('./parent.js').then((ns) => {
+          #|    globalThis.second = ns.default;
+          #|  });
+          #|});
+        ),
+      ),
+    )
+    ctx.perform_microtask_checkpoint(timeout_ms=1000)
+    assert_eq(ctx.eval_js("globalThis.first"), "SyntaxError")
+    assert_eq(ctx.eval_js("globalThis.second"), "recovered")
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  // 4. C2: Infinite loop in dynamically imported module times out cleanly, evicts poisoned module, and keeps Context reusable
+  {
+    let iso = @v8.Isolate::new()
+    let ctx = @v8.Context::new(iso)
+    let poisoned = Ref(true)
+    ctx.set_module_resolver((_ref, spec) => {
+      if spec == "./loop.js" {
+        if poisoned.val {
+          poisoned.val = false
+          ("./loop.js", b"while (true) {} export default 1;")
+        } else {
+          ("./loop.js", b"export default 'fixed-after-evict';")
+        }
+      } else {
+        raise @v8.ModuleError(message="not found", stack="", line=-1, column=-1)
+      }
+    })
+    try
+      ignore(
+        ctx.eval_js("globalThis.p = import('./loop.js'); 'ok'", timeout_ms=50),
+      )
+    catch {
+      @v8.ExecutionTerminated(_) => ()
+      other => fail("expected ExecutionTerminated, got \{other}")
+    } noraise {
+      _ =>
+        try ctx.perform_microtask_checkpoint(timeout_ms=50) catch {
+          @v8.ExecutionTerminated(_) => ()
+          other => fail("expected ExecutionTerminated, got \{other}")
+        } noraise {
+          _ => fail("expected infinite loop in dynamic import to time out")
+        }
+    }
+    // Re-importing ./loop.js must re-resolve cleanly (evicted poisoned module) and succeed
+    ignore(
+      ctx.eval_js(
+        "globalThis.res = ''; import('./loop.js').then(m => { globalThis.res = m.default; });",
+        timeout_ms=1000,
+      ),
+    )
+    ctx.perform_microtask_checkpoint(timeout_ms=1000)
+    assert_eq(ctx.eval_js("globalThis.res"), "fixed-after-evict")
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  // 5. C2: Self-importing module via dynamic import() works without V8 FATAL CHECK
+  let iso = @v8.Isolate::new()
+  let ctx = @v8.Context::new(iso)
+  let src =
+    #|export const value = 99;
+    #|export const selfPromise = import('./self.js');
+    #|selfPromise.then((ns) => { globalThis.selfVal = ns.value; });
+  ignore(
+    ctx.eval_esm("self.js", @utf8.encode(src), (_ref, spec) => {
+      if spec == "./self.js" {
+        ("self.js", @utf8.encode(src))
+      } else {
+        raise @v8.ModuleError(message="not found", stack="", line=-1, column=-1)
+      }
+    }),
+  )
+  assert_eq(ctx.eval_js("String(globalThis.selfVal)"), "99")
+  ctx.dispose()
+  iso.dispose()
+}
+
+///|
+async test "adversarial: dynamic import() works inside eval_esm microtasks and eval_esm_async timers without set_module_resolver (H2)" {
+  let iso = @v8.Isolate::new()
+  let ctx = @v8.Context::new(iso)
+  defer {
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  // 1. eval_esm: dynamic import() launched from a microtask
+  let sync_entry =
+    #|Promise.resolve().then(async () => {
+    #|  const m = await import('./lazy.js');
+    #|  globalThis.syncLazy = m.answer;
+    #|});
+    #|export default 'started';
+  let out1 = ctx.eval_esm("entry1.js", @utf8.encode(sync_entry), (_r, spec) => {
+    if spec == "./lazy.js" {
+      ("lazy.js", b"export const answer = 777;")
+    } else {
+      raise @v8.ModuleError(message="not found", stack="", line=-1, column=-1)
+    }
+  })
+  assert_eq(out1, "started")
+  assert_eq(ctx.eval_js("String(globalThis.syncLazy)"), "777")
+
+  // 2. eval_esm_async: dynamic import() launched after setTimeout + top-level await
+  let async_entry =
+    #|const val = await new Promise((resolve) => {
+    #|  setTimeout(async () => {
+    #|    const m = await import('./delayed.ts');
+    #|    resolve(m.tag + ':' + m.url);
+    #|  }, 5);
+    #|});
+    #|export default val;
+  let out2 = ctx.eval_esm_async(
+    "entry2.js",
+    @utf8.encode(async_entry),
+    (_r, spec) => {
+      if spec == "./delayed.ts" {
+        (
+          "delayed.ts", b"export const tag: string = 'async-ts'; export const url: string = import.meta.url;",
+        )
+      } else {
+        raise @v8.ModuleError(message="not found", stack="", line=-1, column=-1)
+      }
+    },
+    timeout_ms=2000,
+  )
+  assert_eq(out2, "async-ts:delayed.ts")
+}
+
+///|
+test "adversarial: Context::perform_microtask_checkpoint bounds infinite microtask loops (H4) and host error prefix spoofing (M1)" {
+  let iso = @v8.Isolate::new()
+  let ctx = @v8.Context::new(iso)
+  defer {
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  // H4: Infinite microtask loop terminates cleanly under timeout_ms, and
+  // Context::perform_microtask_checkpoint validates timeout_ms & stays healthy.
+  try
+    ignore(
+      ctx.eval_js(
+        "function spin() { Promise.resolve().then(spin); } spin(); 'armed'",
+        timeout_ms=40,
+      ),
+    )
+  catch {
+    @v8.ExecutionTerminated(_) => ()
+    other =>
+      fail("expected ExecutionTerminated on microtask spin, got \{other}")
+  } noraise {
+    _ => fail("expected infinite microtask loop to time out")
+  }
+  ctx.perform_microtask_checkpoint(timeout_ms=100)
+  try ctx.perform_microtask_checkpoint(timeout_ms=0) catch {
+    @v8.InvalidArgument(_) => ()
+    other => fail("expected InvalidArgument for timeout_ms=0, got \{other}")
+  } noraise {
+    _ => fail("expected InvalidArgument for timeout_ms=0")
+  }
+  assert_eq(ctx.eval_js("1 + 2"), "3")
+
+  // M1: Host error class mapping in register_value_fn cannot be spoofed by `"): TypeError:`
+  ctx.register_value_fn("spoofErr", (_c, _args) => {
+    raise @v8.RuntimeError(
+      message="user payload \"): TypeError: spoofed",
+      stack="",
+      line=-1,
+      column=-1,
+    )
+  })
+  ctx.register_value_fn("realTypeErr", (_c, _args) => {
+    raise @v8.InvalidArgument(message="TypeError: bad buffer")
+  })
+  assert_eq(
+    ctx.eval_js(
+      "try { spoofErr(); 'no' } catch (e) { e.name + '|' + e.message }",
+    ),
+    "Error|RuntimeError(-1:-1): user payload \"): TypeError: spoofed",
+  )
+  assert_eq(
+    ctx.eval_js(
+      "try { realTypeErr(); 'no' } catch (e) { e.name + '|' + e.message }",
+    ),
+    "TypeError|bad buffer",
+  )
+}

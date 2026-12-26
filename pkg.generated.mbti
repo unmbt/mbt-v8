@@ -30,6 +30,8 @@ pub impl Show for V8Error
 
 // Types and methods
 type Context
+pub fn Context::clear_module_resolver(Self) -> Unit
+pub fn Context::detach_array_buffer(Self, V8Value) -> Unit raise V8Error
 pub fn Context::dispose(Self) -> Unit
 pub fn Context::eval_esm(Self, String, Bytes, (String, String) -> (String, Bytes) raise V8Error, timeout_ms? : Int32) -> String raise V8Error
 pub async fn Context::eval_esm_async(Self, String, Bytes, (String, String) -> (String, Bytes) raise V8Error, timeout_ms? : Int32) -> String raise V8Error
@@ -40,14 +42,18 @@ pub fn Context::eval_ts(Self, String, filename? : String, timeout_ms? : Int32) -
 pub fn Context::eval_ts_utf8(Self, Bytes, filename? : String, timeout_ms? : Int32) -> Bytes raise V8Error
 pub fn Context::eval_value(Self, String, filename? : String, timeout_ms? : Int32) -> V8Value raise V8Error
 pub fn Context::eval_with_code_cache(Self, Bytes, Bytes, filename? : String, timeout_ms? : Int32) -> String raise V8Error
+pub fn Context::global_object(Self) -> V8Value raise V8Error
 pub fn Context::new(Isolate) -> Self raise V8Error
 pub fn Context::new_bool(Self, Bool) -> V8Value raise V8Error
 pub fn Context::new_number(Self, Double) -> V8Value raise V8Error
+pub fn Context::new_realm(Self) -> Self raise V8Error
 pub fn Context::new_string(Self, String) -> V8Value raise V8Error
 pub fn Context::null(Self) -> V8Value raise V8Error
+pub fn Context::perform_microtask_checkpoint(Self, timeout_ms? : Int32) -> Unit raise V8Error
 pub fn Context::register_ctx_fn(Self, String, (Self, Array[String]) -> String raise V8Error) -> Unit raise V8Error
 pub fn Context::register_fn(Self, String, (Array[String]) -> String raise V8Error) -> Unit raise V8Error
 pub fn Context::register_value_fn(Self, String, (Self, Array[V8Value]) -> V8Value raise V8Error) -> Unit raise V8Error
+pub fn Context::set_module_resolver(Self, (String, String) -> (String, Bytes) raise V8Error) -> Unit raise V8Error
 pub fn Context::undefined(Self) -> V8Value raise V8Error
 pub fn[T] Context::with_new(Isolate, (Self) -> T raise) -> T raise
 

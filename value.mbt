@@ -211,6 +211,34 @@ pub fn V8Value::to_buffer(
 }
 
 ///|
+/// Return the global object (`globalThis`) of `self` as a `V8Value`.
+/// Useful for cross-realm access across multiple `Context`s in the same `Isolate`.
+pub fn Context::global_object(self : Context) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_context_global_object(self.raw, out_val, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
+/// Safely detach a non-shared, detachable JavaScript `ArrayBuffer` (`value`)
+/// belonging to the same `Isolate` as `self`. Raises `InvalidArgument` for
+/// non-`ArrayBuffer`, `SharedArrayBuffer`, or non-detachable buffers.
+pub fn Context::detach_array_buffer(
+  self : Context,
+  value : V8Value,
+) -> Unit raise V8Error {
+  let out_err = Ref(b"")
+  let status = mbt_v8_context_detach_array_buffer(self.raw, value.raw, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+}
+
+///|
 /// Deterministically release this `V8Value` handle and decrement its owning
 /// `Isolate`'s reference count (idempotent).
 pub fn V8Value::dispose(self : V8Value) -> Unit {

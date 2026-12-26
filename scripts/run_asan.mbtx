@@ -91,7 +91,12 @@ fn inject_unix_asan(pkg : String) -> String {
 ///|
 fn main {
   let is_win = @env.get_env_var("OS") == Some("Windows_NT")
-  let pkg_paths : Array[String] = ["moon.pkg", "test262/moon.pkg"]
+  let pkg_paths : Array[String] = [
+    "moon.pkg",
+    "cmd/main/moon.pkg",
+    "test262/moon.pkg",
+    "test262/cmd/main/moon.pkg",
+  ]
   let originals : Array[(String, String)] = []
   for path in pkg_paths {
     if @fs.exists(path) {

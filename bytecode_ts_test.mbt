@@ -295,3 +295,108 @@ test "eval_esm handles cyclic module graphs and propagates resolver/TS errors" {
   ctx.dispose()
   iso.dispose()
 }
+
+///|
+async test "dynamic import() loads JS and .ts modules, caches identity, and sets import.meta.url" {
+  let iso = @v8.Isolate::new()
+  let ctx = @v8.Context::new(iso)
+  defer {
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  let dep_ts =
+    #|export const base: number = 40;
+    #|export const metaUrl: string = import.meta.url;
+  let mid_js =
+    #|import { base, metaUrl } from "./dep.ts";
+    #|export const answer = await Promise.resolve(base + 2);
+    #|export const urls = `${metaUrl}|${import.meta.url}`;
+
+  ctx.set_module_resolver((_ref, spec) => {
+    match spec {
+      "./mid.js" => ("./mid.js", @utf8.encode(mid_js))
+      "./dep.ts" => ("./dep.ts", @utf8.encode(dep_ts))
+      "./bad.js" => ("./bad.js", b"const = broken;")
+      _ =>
+        raise @v8.V8Error::ModuleError(
+          message="Module not found: \{spec}",
+          stack="",
+          line=-1,
+          column=-1,
+        )
+    }
+  })
+
+  let out = ctx.eval_js_async(
+    (
+      #|(async () => {
+      #|  const m1 = await import("./mid.js");
+      #|  const m2 = await import("./mid.js");
+      #|  let missingErr = "";
+      #|  try { await import("./missing.js"); } catch (e) { missingErr = e.name; }
+      #|  let syntaxErr = "";
+      #|  try { await import("./bad.js"); } catch (e) { syntaxErr = e.name; }
+      #|  return JSON.stringify([m1.answer, m1 === m2, m1.urls, missingErr, syntaxErr]);
+      #|})()
+    ),
+    filename="./entry.js",
+  )
+  inspect(
+    out,
+    content="[42,true,\"./dep.ts|./mid.js\",\"Error\",\"SyntaxError\"]",
+  )
+
+  ctx.clear_module_resolver()
+  let after_clear = ctx.eval_js_async(
+    "(async () => { try { await import('./mid.js'); return 'unexpected'; } catch (e) { return 'rejected:' + e.message; } })()",
+  )
+  assert_true(after_clear.contains("No module resolver registered"))
+}
+
+///|
+test "Context::global_object supports cross-realm access and detach_array_buffer detaches safely" {
+  let iso = @v8.Isolate::new()
+  let ctx1 = @v8.Context::new(iso)
+  let ctx2 = ctx1.new_realm()
+  defer {
+    ctx2.dispose()
+    ctx1.dispose()
+    iso.dispose()
+  }
+
+  ignore(ctx2.eval_js("globalThis.secret = 99; globalThis.OtherArray = Array;"))
+  let child_global = ctx2.global_object()
+  defer child_global.dispose()
+
+  ctx1.register_value_fn("getOtherGlobal", (_c, _args) => child_global)
+  ctx1.register_value_fn("detachAB", (c, args) => {
+    c.detach_array_buffer(args[0])
+    c.undefined()
+  })
+
+  inspect(
+    ctx1.eval_js(
+      "const og = getOtherGlobal(); JSON.stringify([og.secret, og.OtherArray !== Array, new og.OtherArray(1, 2) instanceof Array])",
+    ),
+    content="[99,true,false]",
+  )
+
+  inspect(
+    ctx1.eval_js(
+      "const ab = new ArrayBuffer(16); const before = ab.byteLength; detachAB(ab); JSON.stringify([before, ab.byteLength, ab.detached])",
+    ),
+    content="[16,0,true]",
+  )
+
+  // Reject SharedArrayBuffer cleanly without V8 abort
+  let sab = ctx1.eval_value("new SharedArrayBuffer(8)")
+  defer sab.dispose()
+  try ctx1.detach_array_buffer(sab) catch {
+    InvalidArgument(_) => ()
+    other =>
+      fail("expected InvalidArgument on SharedArrayBuffer, got: \{other}")
+  } noraise {
+    _ => fail("expected InvalidArgument on SharedArrayBuffer")
+  }
+}

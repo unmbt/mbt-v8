@@ -86,6 +86,14 @@ int32_t mbt_v8_context_new(
 );
 
 MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_new_realm(
+  void *parent_context_handle,
+  int32_t context_id,
+  void **out_context,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
 void mbt_v8_context_dispose(void *context_handle);
 
 MOONBIT_FFI_EXPORT
@@ -265,6 +273,34 @@ typedef moonbit_bytes_t (*mbt_v8_esm_resolve_fn)(
 
 MOONBIT_FFI_EXPORT
 void mbt_v8_set_esm_resolver(mbt_v8_esm_resolve_fn resolver);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_global_object(
+  void *context_handle,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_detach_array_buffer(
+  void *context_handle,
+  void *value_handle,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_set_module_resolver(
+  void *context_handle,
+  int32_t resolver_slot_id,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_set_active_esm_slot(
+  void *context_handle,
+  int32_t resolver_slot_id,
+  int32_t *out_prev_slot_id
+);
 
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_context_eval_esm(

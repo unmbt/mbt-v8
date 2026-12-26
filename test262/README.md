@@ -59,11 +59,12 @@ moon run --release test262/cmd/main -- --mode both --limit 500 language/expressi
 | `--max-failures <n>` | Maximum failure details printed (default: `20`) |
 | `-v`, `--verbose` | Print every passing and failing test |
 
-## Scope & Skipped Tests
+## Scope & Conformance Results
 
-- Supports normal, strict, `raw`, `module` (ESM static imports & top-level `await`),
-  `intl402` (`Intl.*`), `Temporal`, negative (`parse` / `resolution` / `runtime`),
-  and `async` (Promise microtask queue) tests.
+Full TC39 Test262 suite (`54,406` `.js` files = `54,111` tests + `295` `_FIXTURE` files) on V8 `15.9.128.73`:
+
+- **Passed**: `52,591 / 54,111` (**97.19%** of all tests; **99.57%** of `52,820` executed tests), vs official V8 `d8` **97.65%** (`52,842 / 54,111`).
+- Supports normal, strict, `raw`, `annexB`, `staging`, `module` (static `import`/`export`, dynamic `import()`, `import.meta.url`, top-level `await`), `intl402` (embedded ICU `Intl.*`), `Temporal`, `$262.evalScript`, `$262.createRealm`, `$262.detachArrayBuffer`, negative (`parse` / `resolution` / `runtime`), and `async` (Promise microtask queue) tests.
 - Automatically skips:
   - Unshipped / experimental proposals not enabled by default in V8 15.9 (`ShadowRealm`, `decorators`, `immutable-arraybuffer`, `import-defer`, `source-phase-imports`, etc.)
-  - Native C++ `$262` host hooks not exposed (`$262.detachArrayBuffer`, `$262.createRealm`, `$262.gc`, `$262.agent`, `IsHTMLDDA`) and `dynamic-import`
+  - Unimplemented host-specific `$262` hooks (`$262.gc`, `$262.agent`, `IsHTMLDDA`)

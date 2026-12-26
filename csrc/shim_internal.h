@@ -401,11 +401,30 @@ struct MbtTimerEntry {
   }
 };
 
+struct MbtPendingDynImport {
+  v8::Global<v8::Promise::Resolver> resolver;
+  v8::Global<v8::Module> module;
+
+  void reset() {
+    resolver.Reset();
+    module.Reset();
+  }
+};
+
 struct MbtContextCore {
   MbtIsolateCore *iso_core = nullptr;
   v8::Global<v8::Context> global_ctx;
   std::unordered_map<int32_t, MbtTimerEntry> timers;
   int32_t next_timer_id = 1;
+  int32_t module_resolver_slot_id = 0;
+  int32_t active_esm_slot_id = 0;
+  int32_t dynamic_import_depth = 0;
+  int32_t next_dyn_import_id = 1;
+  std::unordered_map<int32_t, MbtPendingDynImport> pending_dyn_imports;
+  std::unordered_map<std::string, v8::Global<v8::Module>> dynamic_modules;
+  std::unordered_multimap<int, std::pair<const v8::Global<v8::Module> *, std::string>>
+      dynamic_module_hashes;
+  std::unordered_map<std::string, std::string> dynamic_resolved_edges;
   std::atomic<int32_t> ref_count{1};
   std::atomic<bool> disposed{false};
   bool timer_bridge_installed = false;
@@ -434,6 +453,19 @@ struct MbtContextCore {
     timers.clear();
   }
 
+  void clear_dynamic_modules_locked() {
+    for (auto &kv : pending_dyn_imports) {
+      kv.second.reset();
+    }
+    pending_dyn_imports.clear();
+    for (auto &kv : dynamic_modules) {
+      kv.second.Reset();
+    }
+    dynamic_modules.clear();
+    dynamic_module_hashes.clear();
+    dynamic_resolved_edges.clear();
+  }
+
   void release() {
     if (ref_count.fetch_sub(1, std::memory_order_acq_rel) == 1) {
       if (iso_core != nullptr) {
@@ -447,6 +479,7 @@ struct MbtContextCore {
         if (iso_core->isolate != nullptr) {
           v8::Locker locker(iso_core->isolate);
           clear_all_timers_locked();
+          clear_dynamic_modules_locked();
           global_ctx.Reset();
         }
       }
@@ -459,6 +492,18 @@ struct MbtContextCore {
     }
   }
 };
+
+v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
+    v8::Local<v8::Context> context,
+    v8::Local<v8::Data> host_defined_options,
+    v8::Local<v8::Value> resource_name,
+    v8::Local<v8::String> specifier,
+    v8::Local<v8::FixedArray> import_attributes);
+
+void v8_init_import_meta_callback(
+    v8::Local<v8::Context> context,
+    v8::Local<v8::Module> module,
+    v8::Local<v8::Object> meta);
 
 struct CorePin {
   MbtIsolateCore *core;
@@ -509,6 +554,8 @@ struct EvalGuard {
   std::condition_variable cv;
   bool finished = false;
   bool started = false;
+  bool has_deadline = false;
+  std::chrono::steady_clock::time_point deadline{};
   std::atomic<bool> local_timeout{false};
   std::thread watchdog;
 
@@ -517,17 +564,39 @@ struct EvalGuard {
     g_current_eval_guard = this;
     core->eval_depth.fetch_add(1, std::memory_order_acq_rel);
     if (timeout_ms > 0) {
-      started = true;
-      watchdog = std::thread([this, timeout_ms]() {
-        std::unique_lock<std::mutex> lock(mu);
-        if (!cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                         [this]() { return finished; })) {
-          std::lock_guard<std::mutex> tlock(core->termination_mu);
-          local_timeout.store(true, std::memory_order_release);
-          core->timeout_triggered.store(true, std::memory_order_release);
-          isolate->TerminateExecution();
+      const auto target_deadline =
+          std::chrono::steady_clock::now() +
+          std::chrono::milliseconds(timeout_ms);
+      // H5 fix: Do not spawn redundant OS watchdog threads when an ancestor
+      // EvalGuard on the same Isolate already enforces an equal or earlier deadline.
+      bool covered_by_ancestor = false;
+      for (EvalGuard *g = prev_guard; g != nullptr; g = g->prev_guard) {
+        if (g->core == core && g->has_deadline &&
+            g->deadline <= target_deadline) {
+          covered_by_ancestor = true;
+          break;
         }
-      });
+      }
+      if (!covered_by_ancestor) {
+        has_deadline = true;
+        deadline = target_deadline;
+        try {
+          started = true;
+          watchdog = std::thread([this, timeout_ms]() {
+            std::unique_lock<std::mutex> lock(mu);
+            if (!cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                             [this]() { return finished; })) {
+              std::lock_guard<std::mutex> tlock(core->termination_mu);
+              local_timeout.store(true, std::memory_order_release);
+              core->timeout_triggered.store(true, std::memory_order_release);
+              isolate->TerminateExecution();
+            }
+          });
+        } catch (...) {
+          started = false;
+          has_deadline = false;
+        }
+      }
     }
   }
 

@@ -120,7 +120,9 @@ void v8_host_callback_trampoline(
   moonbit_decref(args_bytes);
 
   if (isolate->IsExecutionTerminating() ||
-      core->terminate_requested.load(std::memory_order_acquire)) {
+      core->terminate_requested.load(std::memory_order_acquire) ||
+      core->oom_triggered.load(std::memory_order_acquire) ||
+      core->timeout_triggered.load(std::memory_order_acquire)) {
     if (reply != nullptr) {
       moonbit_decref(reply);
     }
@@ -156,6 +158,104 @@ void v8_host_callback_trampoline(
   } else {
     isolate->ThrowException(v8::Exception::Error(payload_str));
   }
+}
+
+v8::Local<v8::Value> make_js_exception_from_host_error(
+    v8::Isolate *isolate,
+    const std::string &raw_msg) {
+  auto make_str = [&](const std::string &s) -> v8::Local<v8::String> {
+    v8::Local<v8::String> out;
+    if (v8::String::NewFromUtf8(
+            isolate, s.data(), v8::NewStringType::kNormal,
+            static_cast<int>(s.size()))
+            .ToLocal(&out)) {
+      return out;
+    }
+    return v8::String::NewFromUtf8Literal(isolate, "Host callback error");
+  };
+
+  // M1 fix: Only strip anchored V8Error::Show prefixes at offset 0 (prevents
+  // substring spoofing via untrusted "): " text) and strip the matched JS error
+  // class prefix so `.toString()` is not double-prefixed ("TypeError: TypeError: ...").
+  const size_t nl = raw_msg.find('\n');
+  const std::string first_line =
+      nl == std::string::npos ? raw_msg : raw_msg.substr(0, nl);
+
+  bool force_syntax = false;
+  bool allow_class_dispatch = false;
+  std::string body = first_line;
+
+  auto strip_loc_prefix = [&](const char *prefix) -> bool {
+    const size_t plen = std::strlen(prefix);
+    if (first_line.rfind(prefix, 0) != 0) {
+      return false;
+    }
+    const size_t close = first_line.find("): ", plen);
+    if (close == std::string::npos) {
+      return false;
+    }
+    // Verify location header only contains digits, '-', and ':'
+    for (size_t i = plen; i < close; ++i) {
+      const char c = first_line[i];
+      if (!((c >= '0' && c <= '9') || c == '-' || c == ':')) {
+        return false;
+      }
+    }
+    body = first_line.substr(close + 3u);
+    return true;
+  };
+
+  if (strip_loc_prefix("SyntaxError(")) {
+    force_syntax = true;
+    allow_class_dispatch = true;
+  } else if (strip_loc_prefix("RuntimeError(") ||
+             strip_loc_prefix("ModuleError(")) {
+    allow_class_dispatch = true;
+  } else if (first_line.rfind("InvalidArgument: ", 0) == 0) {
+    body = first_line.substr(17u);
+    allow_class_dispatch = true;
+  }
+
+  if (body.rfind("Uncaught ", 0) == 0) {
+    body = body.substr(9u);
+  }
+
+  auto strip_type_prefix = [&](const char *type_prefix,
+                               std::string *out_rest) -> bool {
+    const size_t plen = std::strlen(type_prefix);
+    if (body.rfind(type_prefix, 0) == 0) {
+      size_t start = plen;
+      if (start < body.size() && body[start] == ' ') {
+        start += 1u;
+      }
+      *out_rest = body.substr(start);
+      return true;
+    }
+    return false;
+  };
+
+  std::string msg_rest;
+  if (force_syntax) {
+    if (!strip_type_prefix("SyntaxError:", &msg_rest)) {
+      msg_rest = body;
+    }
+    return v8::Exception::SyntaxError(make_str(msg_rest));
+  }
+  if (allow_class_dispatch) {
+    if (strip_type_prefix("SyntaxError:", &msg_rest)) {
+      return v8::Exception::SyntaxError(make_str(msg_rest));
+    }
+    if (strip_type_prefix("TypeError:", &msg_rest)) {
+      return v8::Exception::TypeError(make_str(msg_rest));
+    }
+    if (strip_type_prefix("ReferenceError:", &msg_rest)) {
+      return v8::Exception::ReferenceError(make_str(msg_rest));
+    }
+    if (strip_type_prefix("RangeError:", &msg_rest)) {
+      return v8::Exception::RangeError(make_str(msg_rest));
+    }
+  }
+  return v8::Exception::Error(make_str(raw_msg));
 }
 
 // Strongly-typed V8Value host callback trampoline (register_value_fn).
@@ -210,18 +310,12 @@ void v8_value_host_callback_trampoline(
     dispatcher(context_id, slot_id, info.Length());
 
     if (!isolate->IsExecutionTerminating() &&
-        !core->terminate_requested.load(std::memory_order_acquire)) {
+        !core->terminate_requested.load(std::memory_order_acquire) &&
+        !core->oom_triggered.load(std::memory_order_acquire) &&
+        !core->timeout_triggered.load(std::memory_order_acquire)) {
       if (frame.has_error) {
-        v8::Local<v8::String> err_str;
-        if (v8::String::NewFromUtf8(
-                isolate, frame.return_err.data(), v8::NewStringType::kNormal,
-                static_cast<int>(frame.return_err.size()))
-                .ToLocal(&err_str)) {
-          isolate->ThrowException(v8::Exception::Error(err_str));
-        } else {
-          isolate->ThrowException(v8::Exception::Error(
-              v8::String::NewFromUtf8Literal(isolate, "Host callback error")));
-        }
+        isolate->ThrowException(
+            make_js_exception_from_host_error(isolate, frame.return_err));
       } else if (frame.has_return && !frame.return_val.IsEmpty()) {
         info.GetReturnValue().Set(frame.return_val.Get(isolate));
       } else {
