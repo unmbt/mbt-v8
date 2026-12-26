@@ -33,6 +33,10 @@ struct HostFrameGuard {
 // V8 string-based host function callback trampoline (register_fn / register_ctx_fn).
 // Args frame: [argc: uint32 LE] followed by argc * ([len: uint32 LE][utf8 bytes])
 // Reply frame: [0x00][utf8 result] for Ok, [0x01][utf8 error message] for Err
+v8::Local<v8::Value> make_js_exception_from_host_error(
+    v8::Isolate *isolate,
+    const std::string &raw_msg);
+
 void v8_host_callback_trampoline(
     const v8::FunctionCallbackInfo<v8::Value> &info) {
   v8::Isolate *isolate = info.GetIsolate();
@@ -68,20 +72,42 @@ void v8_host_callback_trampoline(
   }
   const int argc = info.Length();
 
+  // V8-P0-3: Per-Isolate configurable ceiling (default 16 MiB, scaled with max_heap_mb).
+  // Reject oversized argc in O(1) before allocating vector storage on the C++ heap.
+  const size_t max_frame_bytes = core->max_host_args_bytes;
+  if (argc > 0 &&
+      (max_frame_bytes < 4u ||
+       static_cast<size_t>(argc) > (max_frame_bytes - 4u) / 4u)) {
+    isolate->ThrowException(v8::Exception::RangeError(
+        v8::String::NewFromUtf8Literal(
+            isolate, "Host callback arguments exceed maximum frame size")));
+    return;
+  }
+
   std::vector<std::string> encoded_args;
   encoded_args.reserve(static_cast<size_t>(argc));
   size_t total_len = 4u;  // argc uint32 LE
-  constexpr size_t kMaxHostArgsFrameBytes = 256u * 1024u * 1024u;  // C1 fix
   for (int i = 0; i < argc; ++i) {
     v8::Local<v8::String> arg_str;
     if (!info[i]->ToString(context).ToLocal(&arg_str)) {
       return;
     }
+    // Every UTF-16 code unit encodes to >= 1 UTF-8 byte; check Length() before
+    // constructing Utf8Value so giant ConsString ropes cannot spike C++ memory.
+    const size_t min_utf8_len = static_cast<size_t>(arg_str->Length());
+    if (max_frame_bytes < 4u ||
+        min_utf8_len > max_frame_bytes - 4u ||
+        total_len > max_frame_bytes - 4u - min_utf8_len) {
+      isolate->ThrowException(v8::Exception::RangeError(
+          v8::String::NewFromUtf8Literal(
+              isolate, "Host callback arguments exceed maximum frame size")));
+      return;
+    }
     v8::String::Utf8Value utf8(isolate, arg_str);
     const char *raw = *utf8 != nullptr ? *utf8 : "";
     const size_t len = *utf8 != nullptr ? static_cast<size_t>(utf8.length()) : 0u;
-    if (len > kMaxHostArgsFrameBytes ||
-        total_len > kMaxHostArgsFrameBytes - 4u - len) {
+    if (len > max_frame_bytes - 4u ||
+        total_len > max_frame_bytes - 4u - len) {
       isolate->ThrowException(v8::Exception::RangeError(
           v8::String::NewFromUtf8Literal(
               isolate, "Host callback arguments exceed maximum frame size")));
@@ -143,20 +169,20 @@ void v8_host_callback_trampoline(
   }
   moonbit_decref(reply);
 
-  v8::Local<v8::String> payload_str;
-  if (!v8::String::NewFromUtf8(
-           isolate, payload.data(), v8::NewStringType::kNormal,
-           static_cast<int>(payload.size()))
-           .ToLocal(&payload_str)) {
-    isolate->ThrowException(v8::Exception::Error(
-        v8::String::NewFromUtf8Literal(isolate, "Failed to decode host reply")));
-    return;
-  }
-
   if (tag == 0u) {
+    v8::Local<v8::String> payload_str;
+    if (!v8::String::NewFromUtf8(
+             isolate, payload.data(), v8::NewStringType::kNormal,
+             static_cast<int>(payload.size()))
+             .ToLocal(&payload_str)) {
+      isolate->ThrowException(v8::Exception::Error(
+          v8::String::NewFromUtf8Literal(isolate, "Failed to decode host reply")));
+      return;
+    }
     info.GetReturnValue().Set(payload_str);
   } else {
-    isolate->ThrowException(v8::Exception::Error(payload_str));
+    // V8-P1-2: Match register_value_fn error subclass propagation & M1 anti-spoofing.
+    isolate->ThrowException(make_js_exception_from_host_error(isolate, payload));
   }
 }
 
@@ -491,20 +517,35 @@ int32_t mbt_v8_host_set_return_value(void *value_handle) {
       frame->ctx_core->iso_core == nullptr) {
     return MBT_V8_ERR_INVALID_ARG;
   }
+  // V8-P1-3: Explicit disposed checks on active host context and isolate.
+  if (frame->ctx_core->disposed.load(std::memory_order_acquire) ||
+      frame->ctx_core->iso_core->disposed.load(std::memory_order_acquire)) {
+    frame->has_error = true;
+    frame->has_return = false;
+    frame->return_val.Reset();
+    frame->return_err = "Context or Isolate has been disposed";
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
   auto *val_h = static_cast<MbtValueHandle *>(value_handle);
   if (val_h == nullptr || val_h->released || val_h->core == nullptr ||
       val_h->global_val == nullptr || val_h->global_val->IsEmpty()) {
     frame->has_error = true;
+    frame->has_return = false;
+    frame->return_val.Reset();
     frame->return_err = "Host callback returned a disposed V8Value";
     return MBT_V8_ERR_ISOLATE_DISPOSED;
   }
   if (val_h->core != frame->ctx_core->iso_core) {
     frame->has_error = true;
+    frame->has_return = false;
+    frame->return_val.Reset();
     frame->return_err = "Host callback returned a V8Value from a different Isolate";
     return MBT_V8_ERR_INVALID_ARG;
   }
   v8::Isolate *isolate = frame->ctx_core->iso_core->isolate;
   v8::HandleScope handle_scope(isolate);
+  frame->has_error = false;
+  frame->return_err.clear();
   frame->return_val.Reset(isolate, val_h->global_val->Get(isolate));
   frame->has_return = true;
   return MBT_V8_OK;
@@ -517,6 +558,8 @@ void mbt_v8_host_set_return_error(moonbit_bytes_t err_utf8) {
     return;
   }
   const int32_t len = err_utf8 != nullptr ? Moonbit_array_length(err_utf8) : 0;
+  frame->has_return = false;
+  frame->return_val.Reset();
   frame->has_error = true;
   if (len > 0) {
     frame->return_err.assign(reinterpret_cast<const char *>(err_utf8),

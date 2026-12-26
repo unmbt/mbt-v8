@@ -6,7 +6,7 @@ import {
 }
 
 // Values
-pub fn create_snapshot(Bytes) -> Bytes raise V8Error
+pub fn create_snapshot(Bytes, timeout_ms? : Int32, max_heap_mb? : Int32) -> Bytes raise V8Error
 
 pub fn init_v8() -> Unit
 
@@ -78,11 +78,11 @@ pub fn Isolate::cancel_terminate_execution(Self) -> Unit
 pub fn Isolate::compile_code_cache(Self, Bytes, eager? : Bool) -> Bytes raise V8Error
 pub fn Isolate::dispose(Self) -> Unit
 pub fn Isolate::heap_statistics(Self) -> HeapStatistics raise V8Error
-pub fn Isolate::new(snapshot? : Bytes, max_heap_mb? : Int32) -> Self raise V8Error
+pub fn Isolate::new(snapshot? : Bytes, max_heap_mb? : Int32, max_host_args_bytes? : Int32, max_stack_kb? : Int32) -> Self raise V8Error
 pub fn Isolate::new_buffer(Self, Int32) -> V8Buffer raise V8Error
 pub fn Isolate::perform_microtask_checkpoint(Self) -> Unit
 pub fn Isolate::terminate_execution(Self) -> Unit
-pub fn[T] Isolate::with_new(snapshot? : Bytes, max_heap_mb? : Int32, (Self) -> T raise) -> T raise
+pub fn[T] Isolate::with_new(snapshot? : Bytes, max_heap_mb? : Int32, max_host_args_bytes? : Int32, max_stack_kb? : Int32, (Self) -> T raise) -> T raise
 
 type V8Buffer
 pub fn V8Buffer::attach_global(Self, Context, String) -> Unit raise V8Error

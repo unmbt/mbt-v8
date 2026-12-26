@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -15,6 +16,19 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <intrin.h>
+#elif defined(__APPLE__) || defined(__linux__)
+#include <pthread.h>
+#endif
 
 #include "libplatform/libplatform.h"
 #include "v8.h"
@@ -49,6 +63,74 @@ inline std::mutex &isolate_handle_lock(const void *h) {
 inline constexpr char kSnapshotMagic[8] = {'M', 'B', 'T', 'V', '8', 'S', 'N', 'P'};
 
 inline constexpr size_t kMaxErrorFieldBytes = 16u * 1024u * 1024u;
+inline constexpr size_t kDefaultMaxHostArgsFrameBytes = 16u * 1024u * 1024u;
+inline constexpr size_t kMaxSafeStackLimitBytes = 960u * 1024u;
+inline constexpr size_t kOsStackSafetyMarginBytes = 128u * 1024u;
+inline constexpr int32_t kMinStackLimitKb = 64;
+
+// Return the real hardware stack pointer without ASan fake-stack UAR diversion.
+#if defined(_MSC_VER)
+__declspec(noinline) inline uintptr_t current_real_stack_pointer() {
+  return reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+}
+#elif defined(__clang__) || defined(__GNUC__)
+__attribute__((noinline)) inline uintptr_t current_real_stack_pointer() {
+  return reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+}
+#else
+inline uintptr_t current_real_stack_pointer() {
+  volatile uintptr_t anchor = 0;
+  return reinterpret_cast<uintptr_t>(&anchor);
+}
+#endif
+
+inline bool get_current_thread_stack_bounds(
+    uintptr_t *out_low,
+    uintptr_t *out_high) {
+#if defined(_WIN32)
+  ULONG_PTR low = 0;
+  ULONG_PTR high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  if (low > 0 && high > low) {
+    *out_low = static_cast<uintptr_t>(low);
+    *out_high = static_cast<uintptr_t>(high);
+    return true;
+  }
+  return false;
+#elif defined(__APPLE__)
+  pthread_t self = pthread_self();
+  void *high = pthread_get_stackaddr_np(self);
+  const size_t size = pthread_get_stacksize_np(self);
+  if (high != nullptr && size > 0) {
+    const uintptr_t h = reinterpret_cast<uintptr_t>(high);
+    if (h > size) {
+      *out_low = h - size;
+      *out_high = h;
+      return true;
+    }
+  }
+  return false;
+#elif defined(__linux__)
+  pthread_attr_t attr;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+    void *addr = nullptr;
+    size_t size = 0;
+    const int rc = pthread_attr_getstack(&attr, &addr, &size);
+    pthread_attr_destroy(&attr);
+    if (rc == 0 && addr != nullptr && size > 0) {
+      const uintptr_t l = reinterpret_cast<uintptr_t>(addr);
+      *out_low = l;
+      *out_high = l + size;
+      return true;
+    }
+  }
+  return false;
+#else
+  (void)out_low;
+  (void)out_high;
+  return false;
+#endif
+}
 
 inline std::atomic<int32_t> g_live_isolates{0};
 inline std::atomic<int32_t> g_live_contexts{0};
@@ -361,6 +443,8 @@ struct MbtIsolateCore {
   std::atomic<int32_t> eval_depth{0};
   std::mutex termination_mu;
   size_t max_heap_bytes = 0;
+  size_t max_host_args_bytes = kDefaultMaxHostArgsFrameBytes;
+  size_t max_stack_bytes = 0;
   int32_t isolate_id = 0;
 
   std::mutex contexts_mu;
@@ -539,35 +623,242 @@ struct ContextPin {
   ContextPin &operator=(const ContextPin &) = delete;
 };
 
+struct WatchdogTask {
+  using Clock = std::chrono::steady_clock;
+  using Key = std::pair<Clock::time_point, uint64_t>;
+
+  Key key{};
+  bool in_queue = false;
+  bool firing = false;
+  std::atomic<bool> cancelled{false};
+
+  // Either `core != nullptr` (EvalGuard path) or `raw_isolate != nullptr`
+  // (SnapshotCreator path).
+  MbtIsolateCore *core = nullptr;
+  std::atomic<bool> *local_timeout = nullptr;
+  v8::Isolate *raw_isolate = nullptr;
+  std::mutex *raw_mu = nullptr;
+};
+
+// Process-wide shared watchdog thread (V8-P1-1): replaces per-EvalGuard OS
+// thread spawn/join with O(log N) ordered timer scheduling and synchronous
+// cancellation barrier so stack-allocated WatchdogTask entries never dangle.
+class WatchdogScheduler {
+ public:
+  WatchdogScheduler() = default;
+
+  ~WatchdogScheduler() {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      shutdown_ = true;
+    }
+    cv_.notify_all();
+    if (worker_.joinable()) {
+      worker_.join();
+    }
+  }
+
+  WatchdogScheduler(const WatchdogScheduler &) = delete;
+  WatchdogScheduler &operator=(const WatchdogScheduler &) = delete;
+
+  bool schedule(WatchdogTask *task, WatchdogTask::Clock::time_point deadline) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (shutdown_) {
+      return false;
+    }
+    if (!started_) {
+      try {
+        worker_ = std::thread([this]() { run_loop(); });
+        started_ = true;
+      } catch (...) {
+        return false;
+      }
+    }
+    task->cancelled.store(false, std::memory_order_release);
+    task->firing = false;
+    task->key = {deadline, ++next_id_};
+    const bool is_new_earliest =
+        queue_.empty() || task->key < queue_.begin()->first;
+    queue_.emplace(task->key, task);
+    task->in_queue = true;
+    if (is_new_earliest) {
+      cv_.notify_one();
+    }
+    return true;
+  }
+
+  void cancel(WatchdogTask *task) {
+    task->cancelled.store(true, std::memory_order_release);
+    std::unique_lock<std::mutex> lock(mu_);
+    if (task->in_queue) {
+      queue_.erase(task->key);
+      task->in_queue = false;
+      return;
+    }
+    while (task->firing) {
+      done_cv_.wait(lock, [task]() { return !task->firing; });
+    }
+  }
+
+ private:
+  void run_loop() {
+    std::unique_lock<std::mutex> lock(mu_);
+    for (;;) {
+      if (shutdown_) {
+        return;
+      }
+      if (queue_.empty()) {
+        cv_.wait(lock, [this]() { return shutdown_ || !queue_.empty(); });
+        continue;
+      }
+      const auto now = WatchdogTask::Clock::now();
+      auto it = queue_.begin();
+      if (it->first.first > now) {
+        const auto wake_at = it->first.first;
+        cv_.wait_until(lock, wake_at);
+        continue;
+      }
+      WatchdogTask *task = it->second;
+      queue_.erase(it);
+      task->in_queue = false;
+      if (task->cancelled.load(std::memory_order_acquire)) {
+        continue;
+      }
+      task->firing = true;
+      lock.unlock();
+
+      if (task->core != nullptr) {
+        std::lock_guard<std::mutex> tlock(task->core->termination_mu);
+        if (!task->cancelled.load(std::memory_order_acquire)) {
+          if (task->local_timeout != nullptr) {
+            task->local_timeout->store(true, std::memory_order_release);
+          }
+          task->core->timeout_triggered.store(true, std::memory_order_release);
+          if (task->core->isolate != nullptr) {
+            task->core->isolate->TerminateExecution();
+          }
+        }
+      } else if (task->raw_isolate != nullptr && task->raw_mu != nullptr) {
+        std::lock_guard<std::mutex> tlock(*task->raw_mu);
+        if (!task->cancelled.load(std::memory_order_acquire)) {
+          if (task->local_timeout != nullptr) {
+            task->local_timeout->store(true, std::memory_order_release);
+          }
+          task->raw_isolate->TerminateExecution();
+        }
+      }
+
+      lock.lock();
+      task->firing = false;
+      done_cv_.notify_all();
+    }
+  }
+
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::condition_variable done_cv_;
+  std::map<WatchdogTask::Key, WatchdogTask *> queue_;
+  uint64_t next_id_ = 0;
+  bool started_ = false;
+  bool shutdown_ = false;
+  std::thread worker_;
+};
+
+inline WatchdogScheduler &watchdog_scheduler() {
+  static WatchdogScheduler scheduler;
+  return scheduler;
+}
+
+// Lightweight RAII watchdog guard for SnapshotCreator bootstrap execution.
+struct SnapshotWatchdogGuard {
+  WatchdogTask task;
+  bool scheduled = false;
+
+  SnapshotWatchdogGuard(
+      v8::Isolate *isolate,
+      std::mutex *termination_mu,
+      std::atomic<bool> *timeout_flag,
+      int32_t timeout_ms) {
+    if (timeout_ms > 0 && isolate != nullptr && termination_mu != nullptr) {
+      task.raw_isolate = isolate;
+      task.raw_mu = termination_mu;
+      task.local_timeout = timeout_flag;
+      const auto deadline =
+          WatchdogTask::Clock::now() + std::chrono::milliseconds(timeout_ms);
+      scheduled = watchdog_scheduler().schedule(&task, deadline);
+    }
+  }
+
+  void stop() {
+    if (scheduled) {
+      watchdog_scheduler().cancel(&task);
+      scheduled = false;
+    }
+  }
+
+  ~SnapshotWatchdogGuard() { stop(); }
+
+  SnapshotWatchdogGuard(const SnapshotWatchdogGuard &) = delete;
+  SnapshotWatchdogGuard &operator=(const SnapshotWatchdogGuard &) = delete;
+};
+
 struct EvalGuard;
 inline thread_local EvalGuard *g_current_eval_guard = nullptr;
 
-// Scoped evaluation guard: tracks nesting depth, runs an optional C++ watchdog
-// thread for `timeout_ms > 0`, isolates inner timeouts from outer evals (M2 fix),
+// Scoped evaluation guard: tracks nesting depth, schedules an optional shared
+// watchdog deadline for `timeout_ms > 0` (V8-P1-1), applies optional per-thread
+// stack limits (V8-P1-5), isolates inner timeouts from outer evals (M2 fix),
 // and stays armed through error extraction so malicious exception getters cannot
 // bypass `timeout_ms` (H1 fix).
 struct EvalGuard {
   MbtIsolateCore *core;
   v8::Isolate *isolate;
   EvalGuard *prev_guard;
-  std::mutex mu;
-  std::condition_variable cv;
-  bool finished = false;
   bool started = false;
   bool has_deadline = false;
   std::chrono::steady_clock::time_point deadline{};
   std::atomic<bool> local_timeout{false};
-  std::thread watchdog;
+  WatchdogTask watchdog_task;
 
   EvalGuard(MbtIsolateCore *c, int32_t timeout_ms)
       : core(c), isolate(c->isolate), prev_guard(g_current_eval_guard) {
     g_current_eval_guard = this;
-    core->eval_depth.fetch_add(1, std::memory_order_acq_rel);
+    const int32_t prev_depth =
+        core->eval_depth.fetch_add(1, std::memory_order_acq_rel);
+    // V8-P1-5: Tighten per-thread JS recursion stack limit on outermost entry
+    // relative to the real hardware stack pointer (ASan-safe) and clamp upward
+    // against actual OS thread stack bounds so SetStackLimit can never loosen
+    // past V8's safe default or cross into the OS thread stack guard page.
+    if (prev_depth == 0 && core->max_stack_bytes > 0 && isolate != nullptr) {
+      const uintptr_t current_sp = current_real_stack_pointer();
+      if (current_sp > core->max_stack_bytes) {
+        uintptr_t target_limit = current_sp - core->max_stack_bytes;
+        uintptr_t stack_low = 0;
+        uintptr_t stack_high = 0;
+        if (get_current_thread_stack_bounds(&stack_low, &stack_high) &&
+            current_sp > stack_low && current_sp <= stack_high) {
+          const uintptr_t safe_floor =
+              (stack_high - stack_low > kOsStackSafetyMarginBytes)
+                  ? (stack_low + kOsStackSafetyMarginBytes)
+                  : stack_low;
+          if (target_limit < safe_floor) {
+            target_limit = safe_floor;
+          }
+          if (stack_high > kMaxSafeStackLimitBytes) {
+            const uintptr_t default_floor = stack_high - kMaxSafeStackLimitBytes;
+            if (target_limit < default_floor) {
+              target_limit = default_floor;
+            }
+          }
+        }
+        isolate->SetStackLimit(target_limit);
+      }
+    }
     if (timeout_ms > 0) {
       const auto target_deadline =
           std::chrono::steady_clock::now() +
           std::chrono::milliseconds(timeout_ms);
-      // H5 fix: Do not spawn redundant OS watchdog threads when an ancestor
+      // H5 fix: Do not schedule redundant watchdog tasks when an ancestor
       // EvalGuard on the same Isolate already enforces an equal or earlier deadline.
       bool covered_by_ancestor = false;
       for (EvalGuard *g = prev_guard; g != nullptr; g = g->prev_guard) {
@@ -578,23 +869,12 @@ struct EvalGuard {
         }
       }
       if (!covered_by_ancestor) {
-        has_deadline = true;
-        deadline = target_deadline;
-        try {
+        watchdog_task.core = core;
+        watchdog_task.local_timeout = &local_timeout;
+        if (watchdog_scheduler().schedule(&watchdog_task, target_deadline)) {
           started = true;
-          watchdog = std::thread([this, timeout_ms]() {
-            std::unique_lock<std::mutex> lock(mu);
-            if (!cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                             [this]() { return finished; })) {
-              std::lock_guard<std::mutex> tlock(core->termination_mu);
-              local_timeout.store(true, std::memory_order_release);
-              core->timeout_triggered.store(true, std::memory_order_release);
-              isolate->TerminateExecution();
-            }
-          });
-        } catch (...) {
-          started = false;
-          has_deadline = false;
+          has_deadline = true;
+          deadline = target_deadline;
         }
       }
     }
@@ -602,14 +882,7 @@ struct EvalGuard {
 
   void stop_watchdog() {
     if (started) {
-      {
-        std::lock_guard<std::mutex> lock(mu);
-        finished = true;
-      }
-      cv.notify_one();
-      if (watchdog.joinable()) {
-        watchdog.join();
-      }
+      watchdog_scheduler().cancel(&watchdog_task);
       started = false;
     }
   }

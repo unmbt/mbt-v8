@@ -54,6 +54,8 @@ int32_t mbt_v8_isolate_new(
   int32_t isolate_id,
   moonbit_bytes_t snapshot_or_empty,
   int32_t max_heap_mb,
+  int32_t max_host_args_bytes,
+  int32_t max_stack_kb,
   void **out_isolate,
   moonbit_bytes_t *out_err
 );
@@ -259,6 +261,8 @@ int32_t mbt_v8_context_eval_with_code_cache(
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_create_snapshot(
   moonbit_bytes_t bootstrap_js_utf8,
+  int32_t timeout_ms,
+  int32_t max_heap_mb,
   moonbit_bytes_t *out_snapshot,
   moonbit_bytes_t *out_err
 );

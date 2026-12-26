@@ -19,3 +19,7 @@ preferred_target = "native"
 supported_targets = "native"
 
 source = "."
+
+import {
+  "unmbt/cac@0.1.1",
+}

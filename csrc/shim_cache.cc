@@ -173,26 +173,100 @@ int32_t mbt_v8_context_eval_with_code_cache(
   return MBT_V8_OK;
 }
 
+namespace {
+
+struct SnapshotGuardState {
+  v8::Isolate *isolate = nullptr;
+  std::mutex termination_mu;
+  std::atomic<bool> oom_triggered{false};
+  std::atomic<bool> timeout_triggered{false};
+};
+
+size_t v8_snapshot_near_heap_limit_callback(
+    void *data,
+    size_t current_heap_limit,
+    size_t initial_heap_limit) {
+  auto *state = static_cast<SnapshotGuardState *>(data);
+  if (state != nullptr) {
+    std::lock_guard<std::mutex> tlock(state->termination_mu);
+    state->oom_triggered.store(true, std::memory_order_release);
+    if (state->isolate != nullptr) {
+      state->isolate->TerminateExecution();
+    }
+  }
+  const size_t bump =
+      std::max<size_t>(initial_heap_limit / 2u, 32u * 1024u * 1024u);
+  return current_heap_limit + bump;
+}
+
+}  // namespace
+
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_create_snapshot(
     moonbit_bytes_t bootstrap_js_utf8,
+    int32_t timeout_ms,
+    int32_t max_heap_mb,
     moonbit_bytes_t *out_snapshot,
     moonbit_bytes_t *out_err) {
   mbt_v8_platform_init();
+  if (timeout_ms < 0) {
+    write_error_frame(out_err, -1, -1, "timeout_ms must be > 0", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  if (max_heap_mb < 0) {
+    write_error_frame(out_err, -1, -1, "max_heap_mb must be > 0", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
 
-  // Declare allocator BEFORE SnapshotCreator so ~SnapshotCreator() runs first.
+  // Declare allocator & guard state BEFORE SnapshotCreator so ~SnapshotCreator()
+  // runs first and cannot reference freed allocator or near-heap callback state.
+  const size_t max_heap_bytes =
+      max_heap_mb > 0
+          ? static_cast<size_t>(max_heap_mb) * 1024u * 1024u
+          : 0u;
   std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
-      v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+      max_heap_bytes > 0
+          ? static_cast<v8::ArrayBuffer::Allocator *>(
+                new BoundedArrayBufferAllocator(max_heap_bytes))
+          : v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+  SnapshotGuardState snap_state;
+
   v8::Isolate::CreateParams params;
   params.array_buffer_allocator = allocator.get();
+  if (max_heap_bytes > 0) {
+    params.constraints.ConfigureDefaultsFromHeapSize(0, max_heap_bytes);
+  }
 
   v8::SnapshotCreator creator(params);
   v8::Isolate *isolate = creator.GetIsolate();
+  snap_state.isolate = isolate;
+  // Declared after `creator` so teardown cancels any pending termination BEFORE
+  // ~SnapshotCreator() runs, even on early error returns or late OOM.
+  struct SnapshotTeardownGuard {
+    SnapshotGuardState *state;
+    ~SnapshotTeardownGuard() {
+      if (state != nullptr && state->isolate != nullptr) {
+        std::lock_guard<std::mutex> tlock(state->termination_mu);
+        if (state->isolate->IsExecutionTerminating()) {
+          state->isolate->CancelTerminateExecution();
+        }
+      }
+    }
+  } teardown_guard{&snap_state};
+
+  if (max_heap_bytes > 0) {
+    isolate->AddNearHeapLimitCallback(
+        v8_snapshot_near_heap_limit_callback, &snap_state);
+  }
 
   mbt_v8_status_t bootstrap_status = MBT_V8_OK;
   {
     v8::HandleScope handle_scope(isolate);
     v8::Local<v8::Context> context = v8::Context::New(isolate);
+    if (snap_state.oom_triggered.load(std::memory_order_acquire)) {
+      write_error_frame(out_err, -1, -1, "JavaScript heap out of memory", "");
+      return MBT_V8_ERR_OUT_OF_MEMORY;
+    }
     if (context.IsEmpty()) {
       write_error_frame(out_err, -1, -1, "Failed to create snapshot context", "");
       return MBT_V8_ERR_INTERNAL;
@@ -203,28 +277,72 @@ int32_t mbt_v8_create_snapshot(
     if (code_len > 0) {
       v8::Context::Scope context_scope(context);
       v8::TryCatch try_catch(isolate);
+      SnapshotWatchdogGuard wd_guard(
+          isolate, &snap_state.termination_mu,
+          &snap_state.timeout_triggered, timeout_ms);
+
+      auto check_terminated = [&]() -> bool {
+        if (snap_state.oom_triggered.load(std::memory_order_acquire)) {
+          wd_guard.stop();
+          {
+            std::lock_guard<std::mutex> tlock(snap_state.termination_mu);
+            isolate->CancelTerminateExecution();
+          }
+          write_error_frame(out_err, -1, -1, "JavaScript heap out of memory", "");
+          bootstrap_status = MBT_V8_ERR_OUT_OF_MEMORY;
+          return true;
+        }
+        if (snap_state.timeout_triggered.load(std::memory_order_acquire) ||
+            try_catch.HasTerminated() ||
+            isolate->IsExecutionTerminating()) {
+          wd_guard.stop();
+          {
+            std::lock_guard<std::mutex> tlock(snap_state.termination_mu);
+            isolate->CancelTerminateExecution();
+          }
+          write_error_frame(out_err, -1, -1, "JavaScript execution timed out", "");
+          bootstrap_status = MBT_V8_ERR_TERMINATED;
+          return true;
+        }
+        return false;
+      };
 
       v8::Local<v8::String> source;
       if (!v8::String::NewFromUtf8(
                isolate, reinterpret_cast<const char *>(bootstrap_js_utf8),
                v8::NewStringType::kNormal, code_len)
                .ToLocal(&source)) {
-        bootstrap_status = write_try_catch_error(
-            nullptr, isolate, context, try_catch, MBT_V8_ERR_INVALID_ARG, out_err);
+        if (!check_terminated()) {
+          bootstrap_status = write_try_catch_error(
+              nullptr, isolate, context, try_catch, MBT_V8_ERR_INVALID_ARG, out_err);
+          check_terminated();
+        }
       } else {
         v8::ScriptOrigin origin(
             v8::String::NewFromUtf8Literal(isolate, "<snapshot>"));
         v8::Local<v8::Script> script;
         if (!v8::Script::Compile(context, source, &origin).ToLocal(&script)) {
-          bootstrap_status = write_try_catch_error(
-              nullptr, isolate, context, try_catch, MBT_V8_ERR_SYNTAX, out_err);
+          if (!check_terminated()) {
+            bootstrap_status = write_try_catch_error(
+                nullptr, isolate, context, try_catch, MBT_V8_ERR_SYNTAX, out_err);
+            check_terminated();
+          }
         } else {
           v8::Local<v8::Value> res;
           if (!script->Run(context).ToLocal(&res)) {
-            bootstrap_status = write_try_catch_error(
-                nullptr, isolate, context, try_catch, MBT_V8_ERR_RUNTIME, out_err);
+            if (!check_terminated()) {
+              bootstrap_status = write_try_catch_error(
+                  nullptr, isolate, context, try_catch, MBT_V8_ERR_RUNTIME, out_err);
+              check_terminated();
+            }
           }
         }
+      }
+      // Stop watchdog BEFORE final termination check so no late timeout can fire
+      // between check_terminated() and SetDefaultContext()/CreateBlob().
+      wd_guard.stop();
+      if (bootstrap_status == MBT_V8_OK) {
+        check_terminated();
       }
     }
 
@@ -240,6 +358,11 @@ int32_t mbt_v8_create_snapshot(
   // CreateBlob MUST be called outside any HandleScope.
   v8::StartupData blob =
       creator.CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
+  if (snap_state.oom_triggered.load(std::memory_order_acquire)) {
+    delete[] blob.data;
+    write_error_frame(out_err, -1, -1, "JavaScript heap out of memory", "");
+    return MBT_V8_ERR_OUT_OF_MEMORY;
+  }
   if (blob.data == nullptr || blob.raw_size <= 0) {
     write_error_frame(out_err, -1, -1, "Failed to serialize V8 heap snapshot", "");
     return MBT_V8_ERR_INTERNAL;

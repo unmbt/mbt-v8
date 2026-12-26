@@ -1,18 +1,166 @@
 ///|
-fn print_usage() -> Unit {
-  println("Usage: mbt-v8 [OPTIONS] [FILE]")
-  println("")
-  println("Options:")
-  println(
-    "  -e, --eval <code>     Evaluate inline JavaScript (or TypeScript with --ts)",
+priv enum CliAction {
+  ShowHelp(String)
+  ShowVersion(String)
+  CliError(String)
+  Run(
+    eval_code~ : String?,
+    file_path~ : String?,
+    ts_mode~ : Bool,
+    esm_mode~ : Bool,
+    async_mode~ : Bool,
+    timeout_ms~ : Int32?,
+    max_heap_mb~ : Int32?,
+    max_stack_kb~ : Int32?,
   )
-  println("  --ts                  Strip TypeScript types before evaluation")
-  println("  --esm                 Evaluate as ES module (auto for .mjs/.mts)")
-  println("  --async               Drive Promise / timers / top-level await")
-  println("  --timeout <ms>        Execution timeout in milliseconds")
-  println("  --max-heap <mb>       V8 heap ceiling in MiB")
-  println("  -V, --version         Print V8 version and exit")
-  println("  -h, --help            Show this help message")
+}
+
+///|
+fn build_cli() -> @cac.CAC {
+  let cli = @cac.new(name="mbt-v8", coerce_numbers=false)
+  cli
+  .command("[file]", description="Evaluate JavaScript or TypeScript")
+  .option(
+    "-e, --eval <code>",
+    "Evaluate inline JavaScript (or TypeScript with --ts)",
+    option_type=String,
+  )
+  .option("--ts", "Strip TypeScript types before evaluation", option_type=Bool)
+  .option(
+    "--esm",
+    "Evaluate as ES module (auto for .mjs/.mts)",
+    option_type=Bool,
+  )
+  .option(
+    "--async",
+    "Drive Promise / timers / top-level await",
+    option_type=Bool,
+  )
+  .option(
+    "--timeout <ms>",
+    "Execution timeout in milliseconds",
+    option_type=String,
+  )
+  .option("--max-heap <mb>", "V8 heap ceiling in MiB", option_type=String)
+  .option(
+    "--max-stack <kb>",
+    "V8 JS recursion stack limit in KiB (>= 64)",
+    option_type=String,
+  )
+  |> ignore
+  cli.version("0.1.0", custom_flags="-V, --version").help() |> ignore
+  cli
+}
+
+///|
+fn last_string(ctx : @cac.Context, key : String) -> String? {
+  let vals = ctx.strings(key)
+  if vals.is_empty() {
+    None
+  } else {
+    Some(vals[vals.length() - 1])
+  }
+}
+
+///|
+fn last_bool(ctx : @cac.Context, key : String) -> Bool {
+  match ctx.get(key) {
+    Some(Array(arr)) if arr.length() > 0 =>
+      match arr[arr.length() - 1] {
+        True | String("true") => true
+        _ => false
+      }
+    _ => ctx.bool(key)
+  }
+}
+
+///|
+/// Normalize `["-e", "<code>"]` / `["--eval", "<code>"]` into `["--eval=<code>"]`
+/// before `--` so inline JS expressions starting with `-` (e.g. `-e "-1 + 2"`)
+/// are not misinterpreted as option flags by `mri`.
+fn normalize_eval_argv(argv : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let mut i = 0
+  let mut after_double_dash = false
+  while i < argv.length() {
+    let arg = argv[i]
+    if after_double_dash {
+      out.push(arg)
+      i += 1
+      continue
+    }
+    if arg == "--" {
+      after_double_dash = true
+      out.push(arg)
+      i += 1
+      continue
+    }
+    if (arg == "-e" || arg == "--eval") && i + 1 < argv.length() {
+      out.push("--eval=" + argv[i + 1])
+      i += 2
+      continue
+    }
+    out.push(arg)
+    i += 1
+  }
+  out
+}
+
+///|
+fn parse_cli(argv : Array[String], v8_ver : String) -> CliAction {
+  let cli = build_cli()
+  let norm_argv = normalize_eval_argv(argv)
+  let outcome = cli.parse(argv=norm_argv, run=false) catch {
+    err => return CliError("\{err}")
+  }
+  match outcome {
+    Help(text) => ShowHelp(text)
+    Version(_) => ShowVersion("mbt-v8 (V8 \{v8_ver})")
+    Matched(ctx) => {
+      let eval_code = last_string(ctx, "eval")
+      let file_path = ctx.arg("file")
+      if eval_code is None && file_path is None {
+        return ShowHelp(cli.render_help())
+      }
+      let timeout_ms : Int32? = match last_string(ctx, "timeout") {
+        Some(raw) => {
+          let parsed = @string.parse_int(raw[:]) catch {
+            _ => return CliError("invalid --timeout value '\{raw}'")
+          }
+          Some(parsed)
+        }
+        None => None
+      }
+      let max_heap_mb : Int32? = match last_string(ctx, "maxHeap") {
+        Some(raw) => {
+          let parsed = @string.parse_int(raw[:]) catch {
+            _ => return CliError("invalid --max-heap value '\{raw}'")
+          }
+          Some(parsed)
+        }
+        None => None
+      }
+      let max_stack_kb : Int32? = match last_string(ctx, "maxStack") {
+        Some(raw) => {
+          let parsed = @string.parse_int(raw[:]) catch {
+            _ => return CliError("invalid --max-stack value '\{raw}'")
+          }
+          Some(parsed)
+        }
+        None => None
+      }
+      Run(
+        eval_code~,
+        file_path~,
+        ts_mode=last_bool(ctx, "ts"),
+        esm_mode=last_bool(ctx, "esm"),
+        async_mode=last_bool(ctx, "async"),
+        timeout_ms~,
+        max_heap_mb~,
+        max_stack_kb~,
+      )
+    }
+  }
 }
 
 ///|
@@ -162,93 +310,49 @@ async fn preload_module_graph(
 
 ///|
 async fn main {
-  let args = @env.args()
-  let mut eval_code : String? = None
-  let mut file_path : String? = None
-  let mut ts_mode = false
-  let mut esm_mode = false
-  let mut async_mode = false
-  let mut timeout_ms : Int32? = None
-  let mut max_heap_mb : Int32? = None
-
-  let mut i = 1
-  while i < args.length() {
-    let arg = args[i]
-    match arg {
-      "-h" | "--help" => {
-        print_usage()
-        return
-      }
-      "-V" | "--version" => {
-        println("mbt-v8 (V8 \{@v8.v8_version()})")
-        return
-      }
-      "--ts" => {
-        ts_mode = true
-        i += 1
-      }
-      "--esm" => {
-        esm_mode = true
-        i += 1
-      }
-      "--async" => {
-        async_mode = true
-        i += 1
-      }
-      "-e" | "--eval" => {
-        if i + 1 >= args.length() {
-          println("Error: \{arg} requires a code string")
-          @env.exit(2)
-        }
-        eval_code = Some(args[i + 1])
-        i += 2
-      }
-      "--timeout" => {
-        if i + 1 >= args.length() {
-          println("Error: --timeout requires milliseconds")
-          @env.exit(2)
-        }
-        let parsed = @string.parse_int(args[i + 1][:]) catch {
-          _ => {
-            println("Error: invalid --timeout value '\{args[i + 1]}'")
-            @env.exit(2)
-          }
-        }
-        timeout_ms = Some(parsed)
-        i += 2
-      }
-      "--max-heap" => {
-        if i + 1 >= args.length() {
-          println("Error: --max-heap requires MiB integer")
-          @env.exit(2)
-        }
-        let parsed = @string.parse_int(args[i + 1][:]) catch {
-          _ => {
-            println("Error: invalid --max-heap value '\{args[i + 1]}'")
-            @env.exit(2)
-          }
-        }
-        max_heap_mb = Some(parsed)
-        i += 2
-      }
-      _ => {
-        if arg.has_prefix("-") {
-          println("Error: unknown option '\{arg}'")
-          @env.exit(2)
-        }
-        file_path = Some(arg)
-        i += 1
-      }
-    }
+  let raw_args = @env.args()
+  let user_argv : Array[String] = []
+  for i in 1..<raw_args.length() {
+    user_argv.push(raw_args[i])
   }
 
-  if eval_code is None && file_path is None {
-    print_usage()
-    return
+  let (
+    eval_code,
+    file_path,
+    ts_mode,
+    esm_mode,
+    async_mode,
+    timeout_ms,
+    max_heap_mb,
+    max_stack_kb,
+  ) = match parse_cli(user_argv, @v8.v8_version()) {
+    ShowHelp(text) | ShowVersion(text) => {
+      println(text)
+      return
+    }
+    CliError(msg) => {
+      println("Error: \{msg}")
+      @env.exit(2)
+      return
+    }
+    Run(
+      eval_code~,
+      file_path~,
+      ts_mode~,
+      esm_mode~,
+      async_mode~,
+      timeout_ms~,
+      max_heap_mb~,
+      max_stack_kb~,
+    ) =>
+      (
+        eval_code, file_path, ts_mode, esm_mode, async_mode, timeout_ms, max_heap_mb,
+        max_stack_kb,
+      )
   }
 
   @v8.init_v8()
-  let iso = @v8.Isolate::new(max_heap_mb?) catch {
+  let iso = @v8.Isolate::new(max_heap_mb?, max_stack_kb?) catch {
     err => {
       println("Error: \{err}")
       @env.exit(1)

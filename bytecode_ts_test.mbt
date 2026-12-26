@@ -400,3 +400,42 @@ test "Context::global_object supports cross-realm access and detach_array_buffer
     _ => fail("expected InvalidArgument on SharedArrayBuffer")
   }
 }
+
+///|
+test "eval_ts preserves U+2028/U+2029 line numbers in V8 stacks and handles deep paren nesting" {
+  @v8.Isolate::with_new(iso => {
+    @v8.Context::with_new(iso, ctx => {
+      // 1. Multi-line TypeScript type containing U+2028 (LS) and U+2029 (PS):
+      //    Line 1: type Box = {
+      //    Line 2:   a: number;
+      //    Line 3:   b: string;
+      //    Line 4: };
+      //    Line 5: throw new Error("ls-ps-boom");
+      let ls = "\u{2028}"
+      let ps = "\u{2029}"
+      let ts_ls_ps = "type Box = {\{ls}  a: number;\{ps}  b: string;\{ls}};\nthrow new Error(\"ls-ps-boom\");"
+      try ctx.eval_ts(ts_ls_ps, filename="ls_ps.ts") catch {
+        RuntimeError(message~, stack~, line~, ..) => {
+          assert_true(message.contains("ls-ps-boom"))
+          assert_eq(line, 5)
+          assert_true(stack.contains("ls_ps.ts:5"))
+        }
+        other => fail("expected RuntimeError at ls_ps.ts:5, got: \{other}")
+      } noraise {
+        res => fail("expected RuntimeError, got: \{res}")
+      }
+
+      // 2. Deeply nested parenthesized assignments `(x0 = (x1 = ... = 42))` evaluate linearly
+      let sb = StringBuilder()
+      sb.write_string("let x: number = 0;\n")
+      for _ in 0..<45 {
+        sb.write_string("(x = ")
+      }
+      sb.write_string("42")
+      for _ in 0..<45 {
+        sb.write_char(')')
+      }
+      assert_eq(ctx.eval_ts(sb.to_string(), filename="deep_parens.ts"), "42")
+    })
+  })
+}

@@ -76,9 +76,17 @@ struct Context {
 ///   terminating the host process. Note: resizable `ArrayBuffer` reservations
 ///   and `WebAssembly.Memory` allocate via V8's `PageAllocator` rather than
 ///   `ArrayBuffer::Allocator`.
+/// - `max_host_args_bytes`: optional ceiling in bytes for encoded arguments
+///   passed to string host callbacks (`register_fn` / `register_ctx_fn`).
+///   Defaults to 16 MiB (or `min(16 MiB, max(1 MiB, max_heap_mb / 2))` when
+///   `max_heap_mb` is set).
+/// - `max_stack_kb`: optional JS recursion stack limit in KiB (`>= 64`, clamped
+///   to `<= 960` KiB so it only tightens below V8's default limit).
 pub fn Isolate::new(
   snapshot? : Bytes,
   max_heap_mb? : Int32,
+  max_host_args_bytes? : Int32,
+  max_stack_kb? : Int32,
 ) -> Isolate raise V8Error {
   init_v8()
   let heap_limit_mb = match max_heap_mb {
@@ -90,6 +98,24 @@ pub fn Isolate::new(
         mb
       }
   }
+  let host_args_limit = match max_host_args_bytes {
+    None => 0
+    Some(n) =>
+      if n <= 0 {
+        raise InvalidArgument(message="max_host_args_bytes must be > 0")
+      } else {
+        n
+      }
+  }
+  let stack_limit_kb = match max_stack_kb {
+    None => 0
+    Some(kb) =>
+      if kb < 64 {
+        raise InvalidArgument(message="max_stack_kb must be >= 64")
+      } else {
+        kb
+      }
+  }
   let id = alloc_next_id(next_isolate_id, active_isolate_ids)
   let snap_bytes = match snapshot {
     Some(b) => b
@@ -98,7 +124,7 @@ pub fn Isolate::new(
   let out_iso = Ref(mbt_v8_isolate_placeholder())
   let out_err = Ref(b"")
   let status = mbt_v8_isolate_new(
-    id, snap_bytes, heap_limit_mb, out_iso, out_err,
+    id, snap_bytes, heap_limit_mb, host_args_limit, stack_limit_kb, out_iso, out_err,
   )
   if status != 0 {
     active_isolate_ids.remove(id)
@@ -114,9 +140,16 @@ pub fn Isolate::new(
 pub fn[T] Isolate::with_new(
   snapshot? : Bytes,
   max_heap_mb? : Int32,
+  max_host_args_bytes? : Int32,
+  max_stack_kb? : Int32,
   f : (Isolate) -> T raise,
 ) -> T raise {
-  let iso = Isolate::new(snapshot?, max_heap_mb?)
+  let iso = Isolate::new(
+    snapshot?,
+    max_heap_mb?,
+    max_host_args_bytes?,
+    max_stack_kb?,
+  )
   defer iso.dispose()
   f(iso)
 }

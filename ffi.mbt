@@ -25,6 +25,8 @@ extern "c" fn mbt_v8_isolate_new(
   isolate_id : Int32,
   snapshot_or_empty : Bytes,
   max_heap_mb : Int32,
+  max_host_args_bytes : Int32,
+  max_stack_kb : Int32,
   out_isolate : Ref[RawIsolate],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_isolate_new"
@@ -235,6 +237,8 @@ extern "c" fn mbt_v8_context_eval_with_code_cache(
 #borrow(bootstrap_js_utf8, out_snapshot, out_err)
 extern "c" fn mbt_v8_create_snapshot(
   bootstrap_js_utf8 : Bytes,
+  timeout_ms : Int32,
+  max_heap_mb : Int32,
   out_snapshot : Ref[Bytes],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_create_snapshot"

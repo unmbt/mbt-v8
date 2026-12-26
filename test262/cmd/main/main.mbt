@@ -1,30 +1,140 @@
 ///|
-fn print_usage() -> Unit {
-  println("Usage: mbt-v8-test262 [OPTIONS] [PATHS...]")
-  println("")
-  println("Options:")
-  println(
-    "  --test262 <dir>       Path to tc39/test262 checkout (default: target/test262)",
+priv enum Test262CliAction {
+  ShowHelp(String)
+  CliError(String)
+  Run(
+    root_override~ : String?,
+    mode~ : @test262.RunMode,
+    limit~ : Int32,
+    timeout_ms~ : Int32,
+    max_failures~ : Int32,
+    verbose~ : Bool,
+    targets~ : Array[String],
   )
-  println(
-    "  --mode <mode>         Strictness mode: default | strict | both (default: default)",
+}
+
+///|
+fn build_test262_cli() -> @cac.CAC {
+  let cli = @cac.new(name="mbt-v8-test262", coerce_numbers=false)
+  cli
+  .command("[...paths]", description="Run TC39 Test262 conformance suites")
+  .option(
+    "--test262 <dir>",
+    "Path to tc39/test262 checkout (default: target/test262)",
+    option_type=String,
   )
-  println("  --limit <n>           Stop after processing <n> test files")
-  println("  --timeout <ms>        Per-test timeout in ms (default: 5000)")
-  println("  --max-failures <n>    Max failure details to print (default: 20)")
-  println("  -v, --verbose         Print every pass/fail result")
-  println("  -h, --help            Show this help message")
-  println("")
-  println("Examples:")
-  println(
-    "  moon run --release test262/cmd/main -- language/expressions/addition",
+  .option(
+    "--mode <mode>",
+    "Strictness mode: default | strict | both",
+    default=Json::string("default"),
+    option_type=String,
   )
-  println(
-    "  moon run --release test262/cmd/main -- built-ins/JSON built-ins/Set",
+  .option(
+    "--limit <n>",
+    "Stop after processing <n> test files",
+    option_type=String,
   )
-  println(
-    "  moon run --release test262/cmd/main -- --mode both --limit 500 language/statements",
+  .option(
+    "--timeout <ms>",
+    "Per-test timeout in ms",
+    default=Json::string("5000"),
+    option_type=String,
   )
+  .option(
+    "--max-failures <n>",
+    "Max failure details to print",
+    default=Json::string("20"),
+    option_type=String,
+  )
+  .option("-v, --verbose", "Print every pass/fail result", option_type=Bool)
+  .example(
+    "moon run --release test262/cmd/main -- language/expressions/addition",
+  )
+  .example(
+    "moon run --release test262/cmd/main -- built-ins/JSON built-ins/Set",
+  )
+  .example(
+    "moon run --release test262/cmd/main -- --mode both --limit 500 language/statements",
+  )
+  |> ignore
+  cli.help() |> ignore
+  cli
+}
+
+///|
+fn last_string(ctx : @cac.Context, key : String) -> String? {
+  let vals = ctx.strings(key)
+  if vals.is_empty() {
+    None
+  } else {
+    Some(vals[vals.length() - 1])
+  }
+}
+
+///|
+fn last_bool(ctx : @cac.Context, key : String) -> Bool {
+  match ctx.get(key) {
+    Some(Array(arr)) if arr.length() > 0 =>
+      match arr[arr.length() - 1] {
+        True | String("true") => true
+        _ => false
+      }
+    _ => ctx.bool(key)
+  }
+}
+
+///|
+fn parse_test262_cli(argv : Array[String]) -> Test262CliAction {
+  let cli = build_test262_cli()
+  let outcome = cli.parse(argv~, run=false) catch {
+    err => return CliError("\{err}")
+  }
+  match outcome {
+    Help(text) | Version(text) => ShowHelp(text)
+    Matched(ctx) => {
+      let mode_str = last_string(ctx, "mode").unwrap_or("default")
+      let mode : @test262.RunMode = match mode_str {
+        "default" => Default
+        "strict" => Strict
+        "both" => Both
+        other =>
+          return CliError(
+            "unknown mode '\{other}' (expected default|strict|both)",
+          )
+      }
+      let limit = match last_string(ctx, "limit") {
+        Some(raw) =>
+          @string.parse_int(raw[:]) catch {
+            _ => return CliError("invalid --limit value '\{raw}'")
+          }
+        None => 0
+      }
+      let timeout_raw = last_string(ctx, "timeout").unwrap_or("5000")
+      let timeout_ms = @string.parse_int(timeout_raw[:]) catch {
+        _ => return CliError("invalid --timeout value '\{timeout_raw}'")
+      }
+      let max_fail_raw = last_string(ctx, "maxFailures").unwrap_or("20")
+      let max_failures = @string.parse_int(max_fail_raw[:]) catch {
+        _ => return CliError("invalid --max-failures value '\{max_fail_raw}'")
+      }
+      let targets : Array[String] = []
+      for p in ctx.rest() {
+        targets.push(p)
+      }
+      for p in ctx.raw_rest {
+        targets.push(p)
+      }
+      Run(
+        root_override=last_string(ctx, "test262"),
+        mode~,
+        limit~,
+        timeout_ms~,
+        max_failures~,
+        verbose=last_bool(ctx, "verbose"),
+        targets~,
+      )
+    }
+  }
 }
 
 ///|
@@ -49,101 +159,38 @@ async fn resolve_target_path(test_dir : String, arg : String) -> String {
 
 ///|
 async fn main {
-  let args = @env.args()
-  let mut root = detect_default_root()
-  let mut mode : @test262.RunMode = Default
-  let mut limit = 0
-  let mut timeout_ms = 5000
-  let mut max_failures = 20
-  let mut verbose = false
-  let targets : Array[String] = []
+  let raw_args = @env.args()
+  let user_argv : Array[String] = []
+  for i in 1..<raw_args.length() {
+    user_argv.push(raw_args[i])
+  }
 
-  let mut i = 1
-  while i < args.length() {
-    let arg = args[i]
-    match arg {
-      "-h" | "--help" => {
-        print_usage()
-        return
-      }
-      "-v" | "--verbose" => {
-        verbose = true
-        i += 1
-      }
-      "--test262" => {
-        if i + 1 >= args.length() {
-          println("Error: --test262 requires a directory path")
-          @env.exit(2)
-        }
-        root = args[i + 1]
-        i += 2
-      }
-      "--mode" => {
-        if i + 1 >= args.length() {
-          println("Error: --mode requires one of: default, strict, both")
-          @env.exit(2)
-        }
-        mode = match args[i + 1] {
-          "default" => Default
-          "strict" => Strict
-          "both" => Both
-          other => {
-            println(
-              "Error: unknown mode '\{other}' (expected default|strict|both)",
-            )
-            @env.exit(2)
-            Default
-          }
-        }
-        i += 2
-      }
-      "--limit" => {
-        if i + 1 >= args.length() {
-          println("Error: --limit requires an integer")
-          @env.exit(2)
-        }
-        limit = @string.parse_int(args[i + 1][:]) catch {
-          _ => {
-            println("Error: invalid --limit value '\{args[i + 1]}'")
-            @env.exit(2)
-            0
-          }
-        }
-        i += 2
-      }
-      "--timeout" => {
-        if i + 1 >= args.length() {
-          println("Error: --timeout requires milliseconds")
-          @env.exit(2)
-        }
-        timeout_ms = @string.parse_int(args[i + 1][:]) catch {
-          _ => {
-            println("Error: invalid --timeout value '\{args[i + 1]}'")
-            @env.exit(2)
-            5000
-          }
-        }
-        i += 2
-      }
-      "--max-failures" => {
-        if i + 1 >= args.length() {
-          println("Error: --max-failures requires an integer")
-          @env.exit(2)
-        }
-        max_failures = @string.parse_int(args[i + 1][:]) catch {
-          _ => {
-            println("Error: invalid --max-failures value '\{args[i + 1]}'")
-            @env.exit(2)
-            20
-          }
-        }
-        i += 2
-      }
-      _ => {
-        targets.push(arg)
-        i += 1
-      }
+  let (root_override, mode, limit, timeout_ms, max_failures, verbose, targets) = match
+    parse_test262_cli(user_argv) {
+    ShowHelp(text) => {
+      println(text)
+      return
     }
+    CliError(msg) => {
+      println("Error: \{msg}")
+      @env.exit(2)
+      return
+    }
+    Run(
+      root_override~,
+      mode~,
+      limit~,
+      timeout_ms~,
+      max_failures~,
+      verbose~,
+      targets~,
+    ) =>
+      (root_override, mode, limit, timeout_ms, max_failures, verbose, targets)
+  }
+
+  let root = match root_override {
+    Some(r) => r
+    None => detect_default_root()
   }
 
   let harness_dir = @test262.join_path(root, "harness")

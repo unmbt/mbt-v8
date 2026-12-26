@@ -74,9 +74,12 @@ pub fn V8Buffer::read_bytes(
   offset~ : Int32 = 0,
   length? : Int32,
 ) -> Bytes raise V8Error {
+  // Pass -1 when offset < 0 without early-raising in MoonBit so C++ checks
+  // `released` (`IsolateDisposed`) before `offset < 0` (`InvalidArgument`),
+  // while avoiding signed integer overflow in `self.length() - offset`.
   let read_len = match length {
     Some(n) => n
-    None => self.length() - offset
+    None => if offset < 0 { -1 } else { self.length() - offset }
   }
   let out_bytes = Ref(b"")
   let out_err = Ref(b"")

@@ -100,6 +100,9 @@ size_t v8_near_heap_limit_callback(
     size_t initial_heap_limit) {
   auto *core = static_cast<MbtIsolateCore *>(data);
   if (core != nullptr) {
+    // V8-P0-1: Serialize OOM termination state with timeout watchdog and
+    // ~EvalGuard() under termination_mu so CancelTerminateExecution() cannot race.
+    std::lock_guard<std::mutex> tlock(core->termination_mu);
     core->oom_triggered.store(true, std::memory_order_release);
     if (core->isolate != nullptr) {
       core->isolate->TerminateExecution();
@@ -203,12 +206,22 @@ int32_t mbt_v8_isolate_new(
     int32_t isolate_id,
     moonbit_bytes_t snapshot_or_empty,
     int32_t max_heap_mb,
+    int32_t max_host_args_bytes,
+    int32_t max_stack_kb,
     void **out_isolate,
     moonbit_bytes_t *out_err) {
   mbt_v8_platform_init();
 
   if (max_heap_mb < 0) {
     write_error_frame(out_err, -1, -1, "max_heap_mb must be > 0", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  if (max_host_args_bytes < 0) {
+    write_error_frame(out_err, -1, -1, "max_host_args_bytes must be > 0", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  if (max_stack_kb < 0 || (max_stack_kb > 0 && max_stack_kb < kMinStackLimitKb)) {
+    write_error_frame(out_err, -1, -1, "max_stack_kb must be >= 64", "");
     return MBT_V8_ERR_INVALID_ARG;
   }
 
@@ -219,6 +232,25 @@ int32_t mbt_v8_isolate_new(
           ? static_cast<size_t>(max_heap_mb) * 1024u * 1024u
           : 0u;
   core->max_heap_bytes = max_heap_bytes;
+  if (max_host_args_bytes > 0) {
+    const size_t cap = static_cast<size_t>(INT32_MAX - 16);
+    core->max_host_args_bytes =
+        std::min<size_t>(static_cast<size_t>(max_host_args_bytes), cap);
+  } else if (max_heap_bytes > 0) {
+    // V8-P0-3: When heap limit is enabled, default host args ceiling scales
+    // with max_heap_mb (clamped to [1 MiB, 16 MiB]) so untrusted JS cannot
+    // bypass max_heap_mb via huge string arguments.
+    core->max_host_args_bytes = std::min<size_t>(
+        kDefaultMaxHostArgsFrameBytes,
+        std::max<size_t>(1024u * 1024u, max_heap_bytes / 2u));
+  } else {
+    core->max_host_args_bytes = kDefaultMaxHostArgsFrameBytes;
+  }
+  if (max_stack_kb > 0) {
+    const size_t req_bytes = static_cast<size_t>(max_stack_kb) * 1024u;
+    // Clamp so SetStackLimit only tightens below V8's default 984 KB limit.
+    core->max_stack_bytes = std::min<size_t>(req_bytes, kMaxSafeStackLimitBytes);
+  }
   if (max_heap_bytes > 0) {
     core->bounded_allocator = new BoundedArrayBufferAllocator(max_heap_bytes);
     core->allocator = core->bounded_allocator;

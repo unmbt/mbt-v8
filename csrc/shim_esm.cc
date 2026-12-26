@@ -1692,6 +1692,7 @@ int32_t mbt_v8_context_eval_esm_start(
     v8::Context::Scope context_scope(context);
     v8::TryCatch try_catch(isolate);
     EvalGuard eval_guard(core, timeout_ms);
+    ActiveEsmSlotGuard active_slot_guard(ctx_core, resolver_slot_id);
 
     v8::Local<v8::Value> eval_val;
     v8::Local<v8::Value> ns_val;

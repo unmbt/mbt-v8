@@ -1,4 +1,5 @@
 import {
+  "unmbt/cac",
   "unmbt/v8_test262" @test262,
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",

@@ -17,5 +17,6 @@ preferred_target = "native"
 supported_targets = "native"
 
 import {
-  "unmbt/ts-strip@0.1.0",
+  "unmbt/ts-strip@0.1.1",
+  "unmbt/cac@0.1.1",
 }

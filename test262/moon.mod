@@ -6,6 +6,7 @@ private = true
 
 import {
   "unmbt/v8@0.1.0",
+  "unmbt/cac@0.1.1",
 }
 
 readme = "README.md"
