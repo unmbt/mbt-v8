@@ -53,6 +53,12 @@ fn build_cli() -> @cac.CAC {
 }
 
 ///|
+/// Package-level singleton CLI parser: avoids creating transient `CAC <-> Command`
+/// reference cycles in `unmbt/cac@0.1.1` on every `parse_cli` call (which would
+/// otherwise be flagged as unreachable leaks under Linux LeakSanitizer).
+let cli_app : @cac.CAC = build_cli()
+
+///|
 fn last_string(ctx : @cac.Context, key : String) -> String? {
   let vals = ctx.strings(key)
   if vals.is_empty() {
@@ -108,7 +114,7 @@ fn normalize_eval_argv(argv : Array[String]) -> Array[String] {
 
 ///|
 fn parse_cli(argv : Array[String], v8_ver : String) -> CliAction {
-  let cli = build_cli()
+  let cli = cli_app
   let norm_argv = normalize_eval_argv(argv)
   let outcome = cli.parse(argv=norm_argv, run=false) catch {
     err => return CliError("\{err}")

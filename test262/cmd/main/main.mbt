@@ -62,6 +62,12 @@ fn build_test262_cli() -> @cac.CAC {
 }
 
 ///|
+/// Package-level singleton CLI parser: avoids creating transient `CAC <-> Command`
+/// reference cycles in `unmbt/cac@0.1.1` on every `parse_test262_cli` call under
+/// Linux LeakSanitizer.
+let test262_cli_app : @cac.CAC = build_test262_cli()
+
+///|
 fn last_string(ctx : @cac.Context, key : String) -> String? {
   let vals = ctx.strings(key)
   if vals.is_empty() {
@@ -85,7 +91,7 @@ fn last_bool(ctx : @cac.Context, key : String) -> Bool {
 
 ///|
 fn parse_test262_cli(argv : Array[String]) -> Test262CliAction {
-  let cli = build_test262_cli()
+  let cli = test262_cli_app
   let outcome = cli.parse(argv~, run=false) catch {
     err => return CliError("\{err}")
   }
