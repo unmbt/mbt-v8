@@ -353,6 +353,17 @@ extern "c" fn mbt_v8_compile_code_cache(
 ) -> Int32 = "mbt_v8_compile_code_cache"
 
 ///|
+#borrow(isolate_handle, specifier_utf8, js_source_utf8, out_cache, out_err)
+extern "c" fn mbt_v8_compile_module_code_cache(
+  isolate_handle : RawIsolate,
+  specifier_utf8 : Bytes,
+  js_source_utf8 : Bytes,
+  eager : Int32,
+  out_cache : Ref[Bytes],
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_compile_module_code_cache"
+
+///|
 #borrow(context_handle, source_or_placeholder, cache_bytes, filename_utf8, out_result_utf8, out_err)
 extern "c" fn mbt_v8_context_eval_with_code_cache(
   context_handle : RawContext,
@@ -436,6 +447,22 @@ extern "c" fn mbt_v8_context_eval_esm_start(
   out_namespace_value : Ref[RawValue],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_context_eval_esm_start"
+
+///|
+#borrow(context_handle, entry_specifier_utf8, entry_source_utf8, entry_cache_or_empty, out_eval_value, out_namespace_value, out_err)
+extern "c" fn mbt_v8_context_eval_esm_start_cached(
+  context_handle : RawContext,
+  entry_specifier_utf8 : Bytes,
+  entry_source_utf8 : Bytes,
+  entry_cache_or_empty : Bytes,
+  resolver_slot_id : Int32,
+  timeout_ms : Int32,
+  persist_modules : Int32,
+  strict_cache : Int32,
+  out_eval_value : Ref[RawValue],
+  out_namespace_value : Ref[RawValue],
+  out_err : Ref[Bytes],
+) -> Int32 = "mbt_v8_context_eval_esm_start_cached"
 
 ///|
 #borrow(context_handle, eval_value_handle, namespace_value_handle, out_result_utf16, out_err)

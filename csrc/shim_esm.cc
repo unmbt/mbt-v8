@@ -468,10 +468,14 @@ bool decode_esm_resolver_reply(
     const std::string &req_spec,
     std::string *out_resolved_id,
     std::string *out_source,
+    std::string *out_cache,
     mbt_v8_status_t *out_err_code,
     int32_t *out_err_line,
     int32_t *out_err_col,
     std::string *out_err_msg) {
+  if (out_cache != nullptr) {
+    out_cache->clear();
+  }
   if (reply == nullptr) {
     *out_err_code = MBT_V8_ERR_MODULE;
     *out_err_line = -1;
@@ -488,7 +492,7 @@ bool decode_esm_resolver_reply(
     return false;
   }
   const uint8_t tag = reply[0];
-  if (tag != 0u) {
+  if (tag != 0u && tag != 2u) {
     *out_err_code = MBT_V8_ERR_MODULE;
     *out_err_line = -1;
     *out_err_col = -1;
@@ -532,6 +536,29 @@ bool decode_esm_resolver_reply(
   }
   out_source->assign(
       reinterpret_cast<const char *>(reply + src_len_off + 4u), src_len);
+  if (tag == 2u) {
+    const size_t cache_len_off = src_len_off + 4u + src_len;
+    if (cache_len_off + 4u > static_cast<size_t>(reply_len)) {
+      *out_err_code = MBT_V8_ERR_MODULE;
+      *out_err_line = -1;
+      *out_err_col = -1;
+      *out_err_msg = "Truncated ESM code cache frame";
+      return false;
+    }
+    const uint32_t cache_len = read_u32_le_ptr(reply + cache_len_off);
+    if (cache_len > static_cast<uint32_t>(reply_len) - (cache_len_off + 4u)) {
+      *out_err_code = MBT_V8_ERR_MODULE;
+      *out_err_line = -1;
+      *out_err_col = -1;
+      *out_err_msg = "Malformed ESM code cache frame";
+      return false;
+    }
+    if (out_cache != nullptr && cache_len > 0) {
+      out_cache->assign(
+          reinterpret_cast<const char *>(reply + cache_len_off + 4u),
+          cache_len);
+    }
+  }
   return true;
 }
 
@@ -722,9 +749,11 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
     v8::TryCatch &try_catch,
     moonbit_bytes_t entry_specifier_utf8,
     moonbit_bytes_t entry_source_utf8,
+    moonbit_bytes_t entry_cache_or_empty,
     int32_t resolver_slot_id,
     bool persist_modules,
     bool reuse_cached,
+    bool strict_cache,
     v8::Local<v8::Value> *out_eval_val,
     v8::Local<v8::Value> *out_ns_val,
     moonbit_bytes_t *out_err) {
@@ -735,10 +764,14 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
       static_cast<size_t>(entry_spec_len));
   const int32_t entry_src_len =
       entry_source_utf8 != nullptr ? Moonbit_array_length(entry_source_utf8) : 0;
+  const int32_t entry_cache_len =
+      entry_cache_or_empty != nullptr ? Moonbit_array_length(entry_cache_or_empty) : 0;
 
   auto compile_module_from_bytes = [&](const std::string &spec_str,
                                        const char *src_ptr,
                                        int32_t src_len,
+                                       const uint8_t *cache_ptr,
+                                       int32_t cache_len,
                                        v8::Local<v8::Module> *out_mod) -> mbt_v8_status_t {
     v8::Local<v8::String> name_str;
     if (!v8::String::NewFromUtf8(isolate, spec_str.data(),
@@ -758,6 +791,29 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
     v8::ScriptOrigin origin(
         name_str, 0, 0, false, -1, v8::Local<v8::Value>(), false, false,
         /*is_module=*/true);
+    if (cache_ptr != nullptr && cache_len > 0) {
+      auto *cached_data = new v8::ScriptCompiler::CachedData(
+          cache_ptr, cache_len,
+          v8::ScriptCompiler::CachedData::BufferNotOwned);
+      v8::ScriptCompiler::Source source(src_str, origin, cached_data);
+      const bool compiled =
+          v8::ScriptCompiler::CompileModule(
+              isolate, &source, v8::ScriptCompiler::kConsumeCodeCache)
+              .ToLocal(out_mod);
+      if (strict_cache && source.GetCachedData() != nullptr &&
+          source.GetCachedData()->rejected) {
+        write_error_frame(
+            out_err, -1, -1,
+            "V8 module code cache rejected (version, flags, or source mismatch)",
+            "");
+        return MBT_V8_ERR_CODE_CACHE_REJECTED;
+      }
+      if (!compiled || is_terminated_or_requested(core, isolate, try_catch)) {
+        return write_try_catch_error(core, isolate, context, try_catch,
+                                     MBT_V8_ERR_SYNTAX, out_err);
+      }
+      return MBT_V8_OK;
+    }
     v8::ScriptCompiler::Source source(src_str, origin);
     if (!v8::ScriptCompiler::CompileModule(isolate, &source).ToLocal(out_mod) ||
         is_terminated_or_requested(core, isolate, try_catch)) {
@@ -776,7 +832,7 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
   v8::Local<v8::Module> entry_mod;
   mbt_v8_status_t status = compile_module_from_bytes(
       entry_spec, reinterpret_cast<const char *>(entry_source_utf8),
-      entry_src_len, &entry_mod);
+      entry_src_len, entry_cache_or_empty, entry_cache_len, &entry_mod);
   if (status != MBT_V8_OK) {
     return status;
   }
@@ -840,62 +896,23 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
         }
         return write_termination_error(core, out_err);
       }
-      if (reply == nullptr) {
-        write_error_frame(out_err, -1, -1, "ESM resolver returned null", "");
-        return MBT_V8_ERR_MODULE;
-      }
-
-      const int32_t reply_len = Moonbit_array_length(reply);
-      if (reply_len < 1) {
+      std::string resolved_id;
+      std::string dep_src;
+      std::string dep_cache;
+      mbt_v8_status_t dep_err_code = MBT_V8_OK;
+      int32_t dep_err_line = -1;
+      int32_t dep_err_col = -1;
+      std::string dep_err_msg;
+      const bool dep_ok = decode_esm_resolver_reply(
+          reply, req_spec, &resolved_id, &dep_src, &dep_cache,
+          &dep_err_code, &dep_err_line, &dep_err_col, &dep_err_msg);
+      if (reply != nullptr) {
         moonbit_decref(reply);
-        write_error_frame(out_err, -1, -1, "Malformed ESM resolver reply", "");
-        return MBT_V8_ERR_MODULE;
       }
-
-      const uint8_t tag = reply[0];
-      if (tag != 0u) {
-        mbt_v8_status_t err_code = MBT_V8_ERR_MODULE;
-        int32_t err_line = -1;
-        int32_t err_col = -1;
-        std::string err_msg = "Failed to resolve module: " + req_spec;
-        if (reply_len >= 17) {
-          err_code = static_cast<mbt_v8_status_t>(
-              static_cast<int32_t>(read_u32_le_ptr(reply + 1)));
-          err_line = static_cast<int32_t>(read_u32_le_ptr(reply + 5));
-          err_col = static_cast<int32_t>(read_u32_le_ptr(reply + 9));
-          uint32_t mlen = read_u32_le_ptr(reply + 13);
-          if (mlen <= static_cast<uint32_t>(reply_len - 17)) {
-            err_msg.assign(reinterpret_cast<const char *>(reply + 17), mlen);
-          }
-        }
-        moonbit_decref(reply);
-        write_error_frame(out_err, err_line, err_col, err_msg, "");
-        return err_code;
+      if (!dep_ok) {
+        write_error_frame(out_err, dep_err_line, dep_err_col, dep_err_msg, "");
+        return dep_err_code;
       }
-
-      if (reply_len < 9) {
-        moonbit_decref(reply);
-        write_error_frame(out_err, -1, -1, "Truncated ESM resolver reply", "");
-        return MBT_V8_ERR_MODULE;
-      }
-      const uint32_t id_len = read_u32_le_ptr(reply + 1);
-      if (id_len > static_cast<uint32_t>(reply_len - 9)) {
-        moonbit_decref(reply);
-        write_error_frame(out_err, -1, -1, "Malformed ESM resolved_id frame", "");
-        return MBT_V8_ERR_MODULE;
-      }
-      const std::string resolved_id(
-          reinterpret_cast<const char *>(reply + 5), id_len);
-      const size_t src_len_off = 5u + id_len;
-      const uint32_t src_len = read_u32_le_ptr(reply + src_len_off);
-      if (src_len > static_cast<uint32_t>(reply_len) - (src_len_off + 4u)) {
-        moonbit_decref(reply);
-        write_error_frame(out_err, -1, -1, "Malformed ESM source frame", "");
-        return MBT_V8_ERR_MODULE;
-      }
-      const std::string dep_src(
-          reinterpret_cast<const char *>(reply + src_len_off + 4u), src_len);
-      moonbit_decref(reply);
 
       state.resolved_edges[edge_key] = resolved_id;
 
@@ -909,9 +926,13 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
       }
       if (!already_present) {
         v8::Local<v8::Module> dep_mod;
+        const uint8_t *cache_ptr =
+            dep_cache.empty()
+                ? nullptr
+                : reinterpret_cast<const uint8_t *>(dep_cache.data());
         mbt_v8_status_t dep_status = compile_module_from_bytes(
             resolved_id, dep_src.data(), static_cast<int32_t>(dep_src.size()),
-            &dep_mod);
+            cache_ptr, static_cast<int32_t>(dep_cache.size()), &dep_mod);
         if (dep_status != MBT_V8_OK) {
           return dep_status;
         }
@@ -1237,12 +1258,13 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
 
   std::string entry_resolved_id;
   std::string entry_source;
+  std::string entry_cache;
   mbt_v8_status_t err_code = MBT_V8_OK;
   int32_t err_line = -1;
   int32_t err_col = -1;
   std::string err_msg;
   const bool decoded = decode_esm_resolver_reply(
-      reply, req_spec, &entry_resolved_id, &entry_source,
+      reply, req_spec, &entry_resolved_id, &entry_source, &entry_cache,
       &err_code, &err_line, &err_col, &err_msg);
   if (reply != nullptr) {
     moonbit_decref(reply);
@@ -1468,12 +1490,13 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
 
       std::string dep_resolved_id;
       std::string dep_src;
+      std::string dep_cache;
       mbt_v8_status_t dep_err_code = MBT_V8_OK;
       int32_t dep_err_line = -1;
       int32_t dep_err_col = -1;
       std::string dep_err_msg;
       const bool dep_ok = decode_esm_resolver_reply(
-          d_reply, dep_req_spec, &dep_resolved_id, &dep_src,
+          d_reply, dep_req_spec, &dep_resolved_id, &dep_src, &dep_cache,
           &dep_err_code, &dep_err_line, &dep_err_col, &dep_err_msg);
       if (d_reply != nullptr) {
         moonbit_decref(d_reply);
@@ -1652,8 +1675,9 @@ int32_t mbt_v8_context_eval_esm(
   v8::Local<v8::Value> ns_val;
   mbt_v8_status_t status = compile_instantiate_evaluate_esm(
       core, ctx_core, isolate, context, try_catch, entry_specifier_utf8,
-      entry_source_utf8, resolver_slot_id, /*persist_modules=*/true,
-      /*reuse_cached=*/false, &eval_val, &ns_val, out_err);
+      entry_source_utf8, nullptr, resolver_slot_id, /*persist_modules=*/true,
+      /*reuse_cached=*/false, /*strict_cache=*/false, &eval_val, &ns_val,
+      out_err);
   if (status != MBT_V8_OK) {
     return status;
   }
@@ -1681,13 +1705,15 @@ int32_t mbt_v8_context_eval_esm(
 }
 
 MOONBIT_FFI_EXPORT
-int32_t mbt_v8_context_eval_esm_start(
+int32_t mbt_v8_context_eval_esm_start_cached(
     void *context_handle,
     moonbit_bytes_t entry_specifier_utf8,
     moonbit_bytes_t entry_source_utf8,
+    moonbit_bytes_t entry_cache_or_empty,
     int32_t resolver_slot_id,
     int32_t timeout_ms,
     int32_t persist_modules,
+    int32_t strict_cache,
     void **out_eval_value,
     void **out_namespace_value,
     moonbit_bytes_t *out_err) {
@@ -1723,8 +1749,9 @@ int32_t mbt_v8_context_eval_esm_start(
     // persist_modules == 2: reuse cached modules AND publish (load_esm persist)
     mbt_v8_status_t status = compile_instantiate_evaluate_esm(
         core, ctx_core, isolate, context, try_catch, entry_specifier_utf8,
-        entry_source_utf8, resolver_slot_id, persist_modules != 0,
-        persist_modules == 2, &eval_val, &ns_val, out_err);
+        entry_source_utf8, entry_cache_or_empty, resolver_slot_id,
+        persist_modules != 0, persist_modules == 2, strict_cache != 0,
+        &eval_val, &ns_val, out_err);
     if (status != MBT_V8_OK) {
       return status;
     }
@@ -1739,6 +1766,23 @@ int32_t mbt_v8_context_eval_esm_start(
   replace_obj_ref(out_eval_value, make_value_handle(core, global_eval, eval_tag));
   replace_obj_ref(out_namespace_value, make_value_handle(core, global_ns, ns_tag));
   return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_eval_esm_start(
+    void *context_handle,
+    moonbit_bytes_t entry_specifier_utf8,
+    moonbit_bytes_t entry_source_utf8,
+    int32_t resolver_slot_id,
+    int32_t timeout_ms,
+    int32_t persist_modules,
+    void **out_eval_value,
+    void **out_namespace_value,
+    moonbit_bytes_t *out_err) {
+  return mbt_v8_context_eval_esm_start_cached(
+      context_handle, entry_specifier_utf8, entry_source_utf8, nullptr,
+      resolver_slot_id, timeout_ms, persist_modules, /*strict_cache=*/0,
+      out_eval_value, out_namespace_value, out_err);
 }
 
 MOONBIT_FFI_EXPORT

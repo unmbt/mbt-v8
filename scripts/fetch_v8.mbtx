@@ -197,11 +197,51 @@ fn to_lower_ascii(s : String) -> String {
 }
 
 ///|
+fn normalize_slash_path(p : String) -> String {
+  let mut s = p.trim().to_owned()
+  if s.has_prefix("\\\\?\\") {
+    s = s[4:].to_owned()
+  }
+  let sb = StringBuilder(capacity=s.length())
+  for ch in s {
+    if ch == '\\' {
+      sb.write_char('/')
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  let mut out = sb.to_string()
+  while out.length() > 1 && out.has_suffix("/") && !out.has_suffix(":/") {
+    out = out[:out.length() - 1].to_owned()
+  }
+  out
+}
+
+///|
 fn join_path(a : String, b : String) -> String {
-  if a.has_suffix("/") || a.has_suffix("\\") {
+  if a == "" || a == "." {
+    b
+  } else if a.has_suffix("/") || a.has_suffix("\\") {
     a + b
   } else {
     a + "/" + b
+  }
+}
+
+///|
+async fn canonical_dir(path : String) -> String {
+  let resolved = try @fs.realpath(path) catch {
+    _ => path
+  }
+  normalize_slash_path(resolved)
+}
+
+///|
+fn prefix_pkg_path(pkg_prefix : String, rel : String) -> String {
+  if pkg_prefix == "" || pkg_prefix == "." {
+    rel
+  } else {
+    join_path(pkg_prefix, rel)
   }
 }
 
@@ -413,19 +453,24 @@ async fn normalize_extracted_dir(
 fn platform_link_config(
   target : String,
   defines : Array[String],
+  pkg_prefix~ : String = "",
 ) -> (String, String, String, String) {
+  let inc_dir = prefix_pkg_path(pkg_prefix, "third_party/v8/include")
+  let lib_dir = prefix_pkg_path(pkg_prefix, "third_party/v8/lib")
   let flag_parts : Array[String] = []
   match target {
     "win32-x64" => {
       for d in defines {
         flag_parts.push("-D" + d)
       }
-      flag_parts.push("-Ithird_party/v8/include")
+      flag_parts.push("-I" + inc_dir)
+      let cxx_cmd = prefix_pkg_path(pkg_prefix, "scripts/win/cxx.cmd")
+      let v8_lib = join_path(lib_dir, "v8_monolith.lib")
       (
         "cl.exe",
-        "scripts/win/cxx.cmd",
+        cxx_cmd,
         flag_parts.join(" "),
-        "third_party/v8/lib/v8_monolith.lib winmm.lib dbghelp.lib shlwapi.lib advapi32.lib bcrypt.lib synchronization.lib userenv.lib ntdll.lib ws2_32.lib",
+        "\{v8_lib} winmm.lib dbghelp.lib shlwapi.lib advapi32.lib bcrypt.lib synchronization.lib userenv.lib ntdll.lib ws2_32.lib",
       )
     }
     "darwin-arm64" | "darwin-x64" => {
@@ -434,14 +479,14 @@ fn platform_link_config(
       for d in defines {
         flag_parts.push("-D" + d)
       }
-      flag_parts.push("-Ithird_party/v8/include")
+      flag_parts.push("-I" + inc_dir)
       let cc = @env.get_env_var("MBT_V8_CC").unwrap_or("clang")
       let cxx = @env.get_env_var("MBT_V8_CXX").unwrap_or("clang++")
       (
         cc,
         cxx,
         flag_parts.join(" "),
-        "-Lthird_party/v8/lib -lv8_monolith -lc++ -framework CoreFoundation",
+        "-L\{lib_dir} -lv8_monolith -lc++ -framework CoreFoundation",
       )
     }
     "linux-x64" => {
@@ -450,14 +495,14 @@ fn platform_link_config(
       for d in defines {
         flag_parts.push("-D" + d)
       }
-      flag_parts.push("-Ithird_party/v8/include")
+      flag_parts.push("-I" + inc_dir)
       let cc = @env.get_env_var("MBT_V8_CC").unwrap_or("clang")
       let cxx = @env.get_env_var("MBT_V8_CXX").unwrap_or("clang++")
       (
         cc,
         cxx,
         flag_parts.join(" "),
-        "-Lthird_party/v8/lib -lv8_monolith -lstdc++ -latomic -lpthread -ldl -lm",
+        "-L\{lib_dir} -lv8_monolith -lstdc++ -latomic -lpthread -ldl -lm",
       )
     }
     _ =>
@@ -465,15 +510,19 @@ fn platform_link_config(
         "clang",
         "clang++",
         flag_parts.join(" "),
-        "-Lthird_party/v8/lib -lv8_monolith",
+        "-L\{lib_dir} -lv8_monolith",
       )
   }
 }
 
 ///|
-fn render_moon_pkg(target : String, defines : Array[String]) -> String {
+fn render_moon_pkg(
+  target : String,
+  defines : Array[String],
+  pkg_prefix~ : String = "",
+) -> String {
   let (cc, stub_cc, stub_flags, link_flags) = platform_link_config(
-    target, defines,
+    target, defines, pkg_prefix~,
   )
   let sb = StringBuilder(capacity=640)
   sb.write_string("import {\n")
@@ -502,8 +551,12 @@ fn render_moon_pkg(target : String, defines : Array[String]) -> String {
 }
 
 ///|
-fn render_cmd_main_pkg(target : String, defines : Array[String]) -> String {
-  let (cc, _, _, link_flags) = platform_link_config(target, defines)
+fn render_cmd_main_pkg(
+  target : String,
+  defines : Array[String],
+  pkg_prefix~ : String = "",
+) -> String {
+  let (cc, _, _, link_flags) = platform_link_config(target, defines, pkg_prefix~)
   let sb = StringBuilder(capacity=480)
   sb.write_string("import {\n")
   sb.write_string("  \"unmbt/cac\",\n")
@@ -528,8 +581,12 @@ fn render_cmd_main_pkg(target : String, defines : Array[String]) -> String {
 }
 
 ///|
-fn render_test262_pkg(target : String, defines : Array[String]) -> String {
-  let (cc, _, _, link_flags) = platform_link_config(target, defines)
+fn render_test262_pkg(
+  target : String,
+  defines : Array[String],
+  pkg_prefix~ : String = "",
+) -> String {
+  let (cc, _, _, link_flags) = platform_link_config(target, defines, pkg_prefix~)
   let sb = StringBuilder(capacity=480)
   sb.write_string("import {\n")
   sb.write_string("  \"unmbt/v8\",\n")
@@ -554,8 +611,12 @@ fn render_test262_pkg(target : String, defines : Array[String]) -> String {
 }
 
 ///|
-fn render_test262_cmd_pkg(target : String, defines : Array[String]) -> String {
-  let (cc, _, _, link_flags) = platform_link_config(target, defines)
+fn render_test262_cmd_pkg(
+  target : String,
+  defines : Array[String],
+  pkg_prefix~ : String = "",
+) -> String {
+  let (cc, _, _, link_flags) = platform_link_config(target, defines, pkg_prefix~)
   let sb = StringBuilder(capacity=480)
   sb.write_string("import {\n")
   sb.write_string("  \"unmbt/cac\",\n")
@@ -580,23 +641,166 @@ fn render_test262_cmd_pkg(target : String, defines : Array[String]) -> String {
 }
 
 ///|
-async fn write_all_moon_pkgs(target : String, defines : Array[String]) -> Unit {
-  @fs.write_text("moon.pkg", render_moon_pkg(target, defines))
-  if @fs.exists("cmd/main/moon.pkg") {
-    @fs.write_text("cmd/main/moon.pkg", render_cmd_main_pkg(target, defines))
+fn find_matching_brace(s : String, open_pos : Int) -> Int? {
+  let mut depth = 0
+  let mut in_str = false
+  let mut escaped = false
+  let mut i = open_pos
+  while i < s.length() {
+    let ch = s[i]
+    if in_str {
+      if escaped {
+        escaped = false
+      } else if ch == '\\' {
+        escaped = true
+      } else if ch == '"' {
+        in_str = false
+      }
+    } else if ch == '"' {
+      in_str = true
+    } else if ch == '{' {
+      depth += 1
+    } else if ch == '}' {
+      depth -= 1
+      if depth == 0 {
+        return Some(i)
+      }
+    }
+    i += 1
   }
-  if @fs.exists("test262/moon.pkg") {
-    @fs.write_text("test262/moon.pkg", render_test262_pkg(target, defines))
+  None
+}
+
+///|
+fn upsert_string_field_in_block(
+  block : String,
+  key : String,
+  value : String,
+) -> String {
+  let needle = "\"\{key}\":"
+  match block.find(needle) {
+    Some(kpos) => {
+      let mut p = kpos + needle.length()
+      while p < block.length() && (block[p] == ' ' || block[p] == '\t') {
+        p += 1
+      }
+      if p < block.length() && block[p] == '"' {
+        let val_start = p + 1
+        let mut q = val_start
+        let mut esc = false
+        while q < block.length() {
+          let ch = block[q]
+          if esc {
+            esc = false
+          } else if ch == '\\' {
+            esc = true
+          } else if ch == '"' {
+            return block[:val_start].to_owned() +
+              value +
+              block[q:].to_owned()
+          }
+          q += 1
+        }
+      }
+      block
+    }
+    None =>
+      match block.find("{") {
+        Some(open_idx) => {
+          let insert_at = open_idx + 1
+          let prefix = block[:insert_at].to_owned()
+          let suffix = block[insert_at:].to_owned()
+          let nl = if suffix.has_prefix("\n") { "" } else { "\n" }
+          prefix + "\n      \"\{key}\": \"\{value}\"," + nl + suffix
+        }
+        None => block
+      }
   }
-  if @fs.exists("test262/cmd/main/moon.pkg") {
+}
+
+///|
+/// Idempotently inject or update `link.native.{cc, cc-link-flags}` in a
+/// downstream consumer package's `moon.pkg` without altering its imports or
+/// other options.
+fn patch_consumer_moon_pkg(
+  content : String,
+  cc : String,
+  link_flags : String,
+) -> String {
+  match content.find("options(") {
+    Some(opt_pos) => {
+      let after_opt = content[opt_pos:].to_owned()
+      match after_opt.find("\"native\":") {
+        Some(rel_nat) => {
+          let nat_pos = opt_pos + rel_nat
+          let after_nat = content[nat_pos:].to_owned()
+          match after_nat.find("{") {
+            Some(rel_brace) => {
+              let open_pos = nat_pos + rel_brace
+              match find_matching_brace(content, open_pos) {
+                Some(close_pos) => {
+                  let block = content[open_pos:close_pos + 1].to_owned()
+                  let b1 = upsert_string_field_in_block(block, "cc", cc)
+                  let b2 = upsert_string_field_in_block(
+                    b1, "cc-link-flags", link_flags,
+                  )
+                  return content[:open_pos].to_owned() +
+                    b2 +
+                    content[close_pos + 1:].to_owned()
+                }
+                None => ()
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      let insert_at = opt_pos + 8 // right after "options("
+      let snippet = "\n  link: {\n    \"native\": {\n      \"cc\": \"\{cc}\",\n      \"cc-link-flags\": \"\{link_flags}\",\n    },\n  },"
+      content[:insert_at].to_owned() + snippet + content[insert_at:].to_owned()
+    }
+    None => {
+      let sep = if content.has_suffix("\n") { "\n" } else { "\n\n" }
+      content +
+      sep +
+      "options(\n" +
+      "  link: {\n" +
+      "    \"native\": {\n" +
+      "      \"cc\": \"\{cc}\",\n" +
+      "      \"cc-link-flags\": \"\{link_flags}\",\n" +
+      "    },\n" +
+      "  },\n" +
+      ")\n"
+    }
+  }
+}
+
+///|
+async fn write_all_moon_pkgs(
+  pkg_dir : String,
+  target : String,
+  defines : Array[String],
+  pkg_prefix~ : String = "",
+) -> Unit {
+  let root_pkg = join_path(pkg_dir, "moon.pkg")
+  @fs.write_text(root_pkg, render_moon_pkg(target, defines, pkg_prefix~))
+  let cmd_pkg = join_path(pkg_dir, "cmd/main/moon.pkg")
+  if @fs.exists(cmd_pkg) {
+    @fs.write_text(cmd_pkg, render_cmd_main_pkg(target, defines, pkg_prefix~))
+  }
+  let t262_pkg = join_path(pkg_dir, "test262/moon.pkg")
+  if @fs.exists(t262_pkg) {
+    @fs.write_text(t262_pkg, render_test262_pkg(target, defines, pkg_prefix~))
+  }
+  let t262_cmd_pkg = join_path(pkg_dir, "test262/cmd/main/moon.pkg")
+  if @fs.exists(t262_cmd_pkg) {
     @fs.write_text(
-      "test262/cmd/main/moon.pkg",
-      render_test262_cmd_pkg(target, defines),
+      t262_cmd_pkg,
+      render_test262_cmd_pkg(target, defines, pkg_prefix~),
     )
   }
-  println(
-    "[fetch_v8] Updated moon.pkg, cmd/main/moon.pkg, and test262/**/moon.pkg for \{target}.",
-  )
+  println("[fetch_v8] Updated \{root_pkg} (and workspace sub-pkgs if present) for \{target}.")
 }
 
 ///|
@@ -869,6 +1073,173 @@ fn has_cli_flag(flag : String) -> Bool {
 }
 
 ///|
+fn get_cli_option(name : String) -> String? {
+  let args = @env.args()
+  let eq_prefix = name + "="
+  let mut i = 1
+  while i < args.length() {
+    let arg = args[i]
+    if arg == name && i + 1 < args.length() {
+      return Some(args[i + 1])
+    } else if arg.has_prefix(eq_prefix) {
+      return Some(arg[eq_prefix.length():].to_owned())
+    }
+    i += 1
+  }
+  None
+}
+
+///|
+fn get_cli_multi_option(name : String) -> Array[String] {
+  let out : Array[String] = []
+  let args = @env.args()
+  let eq_prefix = name + "="
+  let mut i = 1
+  while i < args.length() {
+    let arg = args[i]
+    if arg == name && i + 1 < args.length() {
+      out.push(args[i + 1])
+      i += 2
+    } else if arg.has_prefix(eq_prefix) {
+      out.push(arg[eq_prefix.length():].to_owned())
+      i += 1
+    } else {
+      i += 1
+    }
+  }
+  out
+}
+
+///|
+/// Scan a local `moon.work` file for a workspace member directory that contains
+/// `v8_shim_entry.cc` (for local path/workspace consumption of `unmbt/v8`).
+async fn find_v8_in_moon_work() -> String? {
+  if !@fs.exists("moon.work") {
+    return None
+  }
+  let text = @fs.read_text("moon.work")
+  for raw_line in text.split("\n") {
+    let line = raw_line.trim().to_owned()
+    if line.has_prefix("\"") {
+      let rest = line[1:].to_owned()
+      match rest.find("\"") {
+        Some(end_q) => {
+          let member_path = rest[:end_q].to_owned()
+          if member_path.length() > 0 &&
+            @fs.exists(join_path(member_path, "v8_shim_entry.cc")) {
+            return Some(member_path)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  None
+}
+
+///|
+async fn detect_v8_pkg_dir(consumer : Bool) -> String {
+  if get_cli_option("--pkg-dir") is Some(p) && p.length() > 0 {
+    return p
+  }
+  if get_cli_option("--v8-pkg-dir") is Some(p) && p.length() > 0 {
+    return p
+  }
+  if @env.get_env_var("MBT_V8_PKG_DIR") is Some(p) && p.length() > 0 {
+    return p
+  }
+  if !consumer {
+    return "."
+  }
+  let mooncake_dir = ".mooncakes/unmbt/v8"
+  if @fs.exists(join_path(mooncake_dir, "v8_shim_entry.cc")) {
+    return mooncake_dir
+  }
+  if find_v8_in_moon_work() is Some(member_dir) {
+    return member_dir
+  }
+  if @fs.exists("v8_shim_entry.cc") {
+    return "."
+  }
+  fail(
+    "Could not locate unmbt/v8 package directory (checked .mooncakes/unmbt/v8 and moon.work). Pass --pkg-dir <path> explicitly.",
+  )
+}
+
+///|
+async fn apply_post_fetch_config(
+  spec : TargetSpec,
+  pkg_dir : String,
+  abs_pkg_dir : String,
+  meta_path : String,
+  configure : Bool,
+  consumer : Bool,
+  use_abs_paths : Bool,
+  target_pkgs : Array[String],
+  print_link_json : Bool,
+) -> Unit {
+  let defines = read_defines_from_meta(meta_path)
+  let pkg_prefix = if use_abs_paths { abs_pkg_dir } else { "" }
+  let (cc, stub_cc, stub_flags, link_flags) = platform_link_config(
+    spec.target,
+    defines,
+    pkg_prefix~,
+  )
+
+  if configure || consumer {
+    write_all_moon_pkgs(pkg_dir, spec.target, defines, pkg_prefix~)
+  }
+
+  if consumer {
+    let resolved_targets : Array[String] = []
+    if target_pkgs.length() > 0 {
+      for tp in target_pkgs {
+        resolved_targets.push(tp)
+      }
+    } else if @fs.exists("moon.pkg") {
+      let cwd_pkg = canonical_dir(".")
+      if cwd_pkg != abs_pkg_dir {
+        resolved_targets.push("moon.pkg")
+      }
+    }
+    for tp in resolved_targets {
+      if !@fs.exists(tp) {
+        fail("Consumer target moon.pkg does not exist: \{tp}")
+      }
+      let orig = @fs.read_text(tp)
+      let patched = patch_consumer_moon_pkg(orig, cc, link_flags)
+      @fs.write_text(tp, patched)
+      println("[fetch_v8] Patched consumer link config in \{tp} for \{spec.target}.")
+    }
+  }
+
+  if print_link_json {
+    let obj : Map[String, Json] = {
+      "target": Json::string(spec.target),
+      "pkg_dir": Json::string(abs_pkg_dir),
+      "cc": Json::string(cc),
+      "stub-cc": Json::string(stub_cc),
+      "stub-cc-flags": Json::string(stub_flags),
+      "cc-link-flags": Json::string(link_flags),
+    }
+    println(Json::object(obj).stringify(indent=2))
+  }
+}
+
+///|
+fn print_usage() -> Unit {
+  println("Usage: moonx fetch_v8.mbtx [options]")
+  println("  --configure            Update unmbt/v8 moon.pkg files for the current OS/arch")
+  println("  --consumer             Configure unmbt/v8 + downstream consumer moon.pkg(s) with canonical paths")
+  println("  --pkg-dir <dir>        Explicit path to unmbt/v8 package dir (auto-detects .mooncakes/unmbt/v8 or moon.work)")
+  println("  --target-pkg <path>    Consumer moon.pkg to patch (repeatable; defaults to ./moon.pkg in --consumer mode)")
+  println("  --absolute-paths       Write canonical absolute forward-slash paths into unmbt/v8/moon.pkg")
+  println("  --print-link-json      Print resolved native link config as JSON")
+  println("  --force                Force re-download and re-extraction")
+  println("  --dry-run              Print resolved target, paths, proxy, and URL without modifying files")
+}
+
+///|
 async fn find_objcopy(is_macos : Bool) -> String? {
   let candidates : Array[String] = if is_macos {
     [
@@ -994,17 +1365,33 @@ async fn isolate_v8_simdutf_symbols(lib_path : String, target : String) -> Unit 
 
 ///|
 fn main {
+  if has_cli_flag("--help") || has_cli_flag("-h") {
+    print_usage()
+    return
+  }
+
   let target = detect_platform()
   let spec = match target_spec(target) {
     Some(s) => s
     None => fail("No prebuilt V8 manifest entry for target: \{target}")
   }
 
-  let cache_dir = @env.get_env_var("MBT_V8_CACHE_DIR").unwrap_or(".v8-cache")
-  let dest_dir = @env.get_env_var("MBT_V8_DEST_DIR").unwrap_or("third_party/v8")
+  let consumer = has_cli_flag("--consumer")
+  let configure = has_cli_flag("--configure")
+  let use_abs_paths = consumer || has_cli_flag("--absolute-paths")
+  let print_link_json = has_cli_flag("--print-link-json")
+  let target_pkgs = get_cli_multi_option("--target-pkg")
+  let pkg_dir = detect_v8_pkg_dir(consumer)
+  let abs_pkg_dir = canonical_dir(pkg_dir)
+
+  let cache_dir = @env.get_env_var("MBT_V8_CACHE_DIR").unwrap_or(
+    join_path(pkg_dir, ".v8-cache"),
+  )
+  let dest_dir = @env.get_env_var("MBT_V8_DEST_DIR").unwrap_or(
+    join_path(pkg_dir, "third_party/v8"),
+  )
   let force = @env.get_env_var("MBT_V8_FORCE") == Some("1") ||
     has_cli_flag("--force")
-  let configure = has_cli_flag("--configure")
   let dry_run = has_cli_flag("--dry-run")
   let skip_sha = @env.get_env_var("MBT_V8_SKIP_SHA256") == Some("1")
   let (download_url, url_source) = resolve_download_url(spec.url)
@@ -1019,21 +1406,23 @@ fn main {
     let proxy = resolve_proxy()
     let proxy_desc = format_proxy_summary(proxy)
     println("[fetch_v8] Dry run:")
-    println("[fetch_v8]   url:    \{download_url} (\{url_source})")
-    println("[fetch_v8]   proxy:  \{proxy_desc}")
-    println("[fetch_v8]   cache:  \{join_path(cache_dir, spec.filename)}")
-    println("[fetch_v8]   dest:   \{dest_dir}")
-    println("[fetch_v8]   sha256: \{expected_sha256}")
+    println("[fetch_v8]   mode:    \{if consumer { "consumer" } else if configure { "configure" } else { "fetch" }}")
+    println("[fetch_v8]   pkg_dir: \{abs_pkg_dir}")
+    println("[fetch_v8]   url:     \{download_url} (\{url_source})")
+    println("[fetch_v8]   proxy:   \{proxy_desc}")
+    println("[fetch_v8]   cache:   \{join_path(cache_dir, spec.filename)}")
+    println("[fetch_v8]   dest:    \{dest_dir}")
+    println("[fetch_v8]   sha256:  \{expected_sha256}")
     return
   }
 
   let meta_path = join_path(dest_dir, "build_meta.json")
   if !force && is_cache_valid(dest_dir, spec, expected_sha256) {
     println("[fetch_v8] Cache hit at \{dest_dir} (verified build_meta.json).")
-    if configure {
-      let defines = read_defines_from_meta(meta_path)
-      write_all_moon_pkgs(spec.target, defines)
-    }
+    apply_post_fetch_config(
+      spec, pkg_dir, abs_pkg_dir, meta_path, configure, consumer, use_abs_paths,
+      target_pkgs, print_link_json,
+    )
     return
   }
 
@@ -1200,8 +1589,8 @@ fn main {
   println("[fetch_v8]   include: \{inc_path}")
   println("[fetch_v8]   lib:     \{lib_path}")
   println("[fetch_v8]   meta:    \{meta_path}")
-  if configure {
-    let defines = read_defines_from_meta(meta_path)
-    write_all_moon_pkgs(spec.target, defines)
-  }
+  apply_post_fetch_config(
+    spec, pkg_dir, abs_pkg_dir, meta_path, configure, consumer, use_abs_paths,
+    target_pkgs, print_link_json,
+  )
 }

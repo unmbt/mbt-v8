@@ -363,6 +363,16 @@ int32_t mbt_v8_compile_code_cache(
 );
 
 MOONBIT_FFI_EXPORT
+int32_t mbt_v8_compile_module_code_cache(
+  void *isolate_handle,
+  moonbit_bytes_t specifier_utf8,
+  moonbit_bytes_t js_source_utf8,
+  int32_t eager,
+  moonbit_bytes_t *out_cache,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
 int32_t mbt_v8_context_eval_with_code_cache(
   void *context_handle,
   moonbit_bytes_t source_or_placeholder,
@@ -439,6 +449,21 @@ int32_t mbt_v8_context_eval_esm_start(
   int32_t resolver_slot_id,
   int32_t timeout_ms,
   int32_t persist_modules,
+  void **out_eval_value,
+  void **out_namespace_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_eval_esm_start_cached(
+  void *context_handle,
+  moonbit_bytes_t entry_specifier_utf8,
+  moonbit_bytes_t entry_source_utf8,
+  moonbit_bytes_t entry_cache_or_empty,
+  int32_t resolver_slot_id,
+  int32_t timeout_ms,
+  int32_t persist_modules,
+  int32_t strict_cache,
   void **out_eval_value,
   void **out_namespace_value,
   moonbit_bytes_t *out_err

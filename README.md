@@ -30,11 +30,25 @@ Target: **MoonBit `native` backend only** (V8 `15.9.128.73`, Chrome 159 Stable b
 
 ## Installation
 
+### Downstream Consumer Project (Recommended)
+
+Add `unmbt/v8` to your native MoonBit project (or include `mbt-v8` as a `moon.work` member), then run the one-step `--consumer` setup to fetch the platform-matched `libv8_monolith` and wire canonical link paths into both `unmbt/v8/moon.pkg` and your package's `moon.pkg`:
+
 ```bash
 moon add unmbt/v8
+moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer
+moon test --target native
 ```
 
-Fetch the prebuilt V8 static library for your current platform and sync `moon.pkg` (pure MoonBit `.mbtx`, zero Node.js dependency):
+For multi-package workspaces (e.g. local `moon.work` member `../mbt-v8` consumed by `packages/my-app/moon.pkg`):
+
+```bash
+moonx ../mbt-v8/scripts/fetch_v8.mbtx --consumer --pkg-dir ../mbt-v8 --target-pkg packages/my-app/moon.pkg
+```
+
+Pass `--print-link-json` to inspect the resolved `cc`, `stub-cc`, `stub-cc-flags`, and `cc-link-flags` for custom build scripts.
+
+### Standalone `mbt-v8` Repository Development
 
 ```bash
 moonx scripts/fetch_v8.mbtx --configure

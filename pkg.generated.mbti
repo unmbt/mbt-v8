@@ -44,6 +44,7 @@ pub fn Context::eval_value(Self, String, filename? : String, timeout_ms? : Int32
 pub fn Context::eval_with_code_cache(Self, Bytes, Bytes, filename? : String, timeout_ms? : Int32) -> String raise V8Error
 pub fn Context::global_object(Self) -> V8Value raise V8Error
 pub fn Context::load_esm(Self, String, Bytes, (String, String) -> (String, Bytes) raise V8Error, timeout_ms? : Int32, persist_modules? : Bool) -> (V8Value, V8Value) raise V8Error
+pub fn Context::load_esm_with_cache(Self, String, Bytes, entry_code_cache? : Bytes, (String, String) -> (String, Bytes, Bytes?) raise V8Error, timeout_ms? : Int32, persist_modules? : Bool, strict_cache? : Bool) -> (V8Value, V8Value) raise V8Error
 pub fn Context::new(Isolate) -> Self raise V8Error
 pub fn Context::new_array(Self, length? : Int32) -> V8Value raise V8Error
 pub fn Context::new_bool(Self, Bool) -> V8Value raise V8Error
@@ -82,6 +83,7 @@ type Isolate
 pub fn Isolate::buffer_from_bytes(Self, Bytes) -> V8Buffer raise V8Error
 pub fn Isolate::cancel_terminate_execution(Self) -> Unit
 pub fn Isolate::compile_code_cache(Self, Bytes, eager? : Bool) -> Bytes raise V8Error
+pub fn Isolate::compile_module_code_cache(Self, String, Bytes, eager? : Bool) -> Bytes raise V8Error
 pub fn Isolate::dispose(Self) -> Unit
 pub fn Isolate::heap_statistics(Self) -> HeapStatistics raise V8Error
 pub fn Isolate::low_memory_notification(Self) -> Unit

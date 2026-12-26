@@ -1,0 +1,115 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+}
+----
+
+///|
+/// End-to-end integration test verifying that an external MoonBit module can
+/// consume `unmbt/v8` via `moonx scripts/fetch_v8.mbtx --consumer` and pass
+/// `moon test --target native`, then deterministically restores `mbt-v8`'s
+/// workspace `moon.pkg` files on exit.
+fn normalize_path(p : String) -> String {
+  let mut s = p.trim().to_owned()
+  if s.has_prefix("\\\\?\\") {
+    s = s[4:].to_owned()
+  }
+  let sb = StringBuilder(capacity=s.length())
+  for ch in s {
+    sb.write_char(if ch == '\\' { '/' } else { ch })
+  }
+  sb.to_string()
+}
+
+///|
+fn main {
+  let repo_root = normalize_path(@fs.realpath("."))
+  let pkg_backups : Array[(String, String)] = []
+  let watch_pkgs : Array[String] = [
+    "moon.pkg",
+    "cmd/main/moon.pkg",
+    "test262/moon.pkg",
+    "test262/cmd/main/moon.pkg",
+  ]
+  for p in watch_pkgs {
+    if @fs.exists(p) {
+      pkg_backups.push((p, @fs.read_text(p)))
+    }
+  }
+
+  let consumer_dir = "_build/consumer-smoke"
+  @fs.remove(consumer_dir, recursive=true, allow_missing=true)
+  @fs.mkdir(consumer_dir, recursive=true, allow_existing=true)
+
+  defer @async.protect_from_cancel(() => {
+    for pair in pkg_backups {
+      let (path, content) = pair
+      @fs.write_text(path, content)
+    }
+    try @fs.remove(consumer_dir, recursive=true, allow_missing=true) catch {
+      _ => ()
+    }
+  })
+
+  @fs.write_text(
+    consumer_dir + "/moon.mod",
+    "name = \"mbt_v8_consumer/smoke\"\nversion = \"0.1.0\"\npreferred_target = \"native\"\nsupported_targets = \"native\"\n\nimport {\n  \"unmbt/v8@0.1.0\",\n}\n",
+  )
+  @fs.write_text(
+    consumer_dir + "/moon.work",
+    "members = [\n  \".\",\n  \"\{repo_root}\",\n]\n",
+  )
+  @fs.write_text(
+    consumer_dir + "/moon.pkg",
+    "import {\n  \"unmbt/v8\",\n} for \"test\"\n\npkgtype(kind: \"library\")\nsupported_targets = \"native\"\n",
+  )
+  @fs.write_text(
+    consumer_dir + "/consumer_test.mbt",
+    "///|\ntest \"external consumer links and runs V8 + SSR APIs\" {\n  let iso = @v8.Isolate::new()\n  let ctx = @v8.Context::new(iso)\n  defer {\n    ctx.dispose()\n    iso.dispose()\n  }\n  assert_eq(ctx.eval_js(\"20 + 22\"), \"42\")\n  let obj = ctx.new_object()\n  let v = ctx.new_int32(99)\n  obj.set_property(ctx, \"x\", v)\n  let got = obj.get_property(ctx, \"x\")\n  assert_eq(got.to_int32(ctx), 99)\n  got.dispose()\n  v.dispose()\n  obj.dispose()\n}\n",
+  )
+
+  let fetch_script = repo_root + "/scripts/fetch_v8.mbtx"
+  println("[test_consumer] Running fetch_v8.mbtx --consumer in \{consumer_dir} ...")
+  let setup_res = @process.run(
+    "moonx",
+    [fetch_script, "--consumer", "--print-link-json"],
+    cwd=consumer_dir,
+    stdout=Inherit,
+    stderr=Inherit,
+  )
+  if setup_res.exit_code != 0 {
+    fail("fetch_v8.mbtx --consumer failed with exit code \{setup_res.exit_code}")
+  }
+
+  // Verify idempotency: running --consumer a second time produces identical moon.pkg
+  let after_first = @fs.read_text(consumer_dir + "/moon.pkg")
+  let setup_res2 = @process.run(
+    "moonx",
+    [fetch_script, "--consumer"],
+    cwd=consumer_dir,
+    stdout=Inherit,
+    stderr=Inherit,
+  )
+  if setup_res2.exit_code != 0 {
+    fail("second fetch_v8.mbtx --consumer failed with exit code \{setup_res2.exit_code}")
+  }
+  let after_second = @fs.read_text(consumer_dir + "/moon.pkg")
+  if after_first != after_second {
+    fail("fetch_v8.mbtx --consumer is not idempotent on consumer moon.pkg!")
+  }
+
+  println("[test_consumer] Running moon test --target native in \{consumer_dir} ...")
+  let test_res = @process.run(
+    "moon",
+    ["test", "--target", "native", "-p", "mbt_v8_consumer/smoke", "-v"],
+    cwd=consumer_dir,
+    stdout=Inherit,
+    stderr=Inherit,
+  )
+  if test_res.exit_code != 0 {
+    fail("Consumer moon test failed with exit code \{test_res.exit_code}")
+  }
+  println("[test_consumer] External consumer integration test PASSED!")
+}

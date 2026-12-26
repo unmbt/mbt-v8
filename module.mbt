@@ -1,6 +1,7 @@
 ///|
-priv struct EsmResolverEntry {
-  resolve : (String, String) -> (String, Bytes) raise V8Error
+priv enum EsmResolverEntry {
+  Plain((String, String) -> (String, Bytes) raise V8Error)
+  Cached((String, String) -> (String, Bytes, Bytes?) raise V8Error)
 }
 
 ///|
@@ -64,6 +65,35 @@ fn encode_esm_ok_reply(resolved_id : Bytes, source_utf8 : Bytes) -> Bytes {
 }
 
 ///|
+fn encode_esm_ok_cached_reply(
+  resolved_id : Bytes,
+  source_utf8 : Bytes,
+  cache_bytes : Bytes,
+) -> Bytes {
+  let id_len = resolved_id.length()
+  let src_len = source_utf8.length()
+  let cache_len = cache_bytes.length()
+  let total = 1 + 4 + id_len + 4 + src_len + 4 + cache_len
+  let arr = FixedArray::make(total, b'\x00')
+  arr[0] = b'\x02'
+  write_u32_le_arr(arr, 1, id_len.reinterpret_as_uint())
+  for i in 0..<id_len {
+    arr[5 + i] = resolved_id[i]
+  }
+  let src_off = 5 + id_len
+  write_u32_le_arr(arr, src_off, src_len.reinterpret_as_uint())
+  for i in 0..<src_len {
+    arr[src_off + 4 + i] = source_utf8[i]
+  }
+  let cache_off = src_off + 4 + src_len
+  write_u32_le_arr(arr, cache_off, cache_len.reinterpret_as_uint())
+  for i in 0..<cache_len {
+    arr[cache_off + 4 + i] = cache_bytes[i]
+  }
+  Bytes::from_array(arr)
+}
+
+///|
 fn encode_esm_err_reply(
   status : Int32,
   line : Int32,
@@ -115,10 +145,10 @@ fn esm_resolve_trampoline(
   match esm_resolver_registry.get(slot_id) {
     None =>
       encode_esm_err_reply(6, -1, -1, "ESM resolver slot \{slot_id} not found")
-    Some(entry) => {
+    Some(Plain(resolve)) => {
       let referrer = @utf8.decode_lossy(referrer_utf8)
       let specifier = @utf8.decode_lossy(specifier_utf8)
-      try (entry.resolve)(referrer, specifier) catch {
+      try resolve(referrer, specifier) catch {
         err => encode_v8_error_for_esm(err)
       } noraise {
         (resolved_id, raw_source) => {
@@ -130,6 +160,32 @@ fn esm_resolve_trampoline(
             raw_source
           }
           encode_esm_ok_reply(@utf8.encode(resolved_id), js_source)
+        }
+      }
+    }
+    Some(Cached(resolve)) => {
+      let referrer = @utf8.decode_lossy(referrer_utf8)
+      let specifier = @utf8.decode_lossy(specifier_utf8)
+      try resolve(referrer, specifier) catch {
+        err => encode_v8_error_for_esm(err)
+      } noraise {
+        (resolved_id, raw_source, cache_opt) => {
+          let js_source = if is_ts_specifier(resolved_id) {
+            strip_ts_utf8_or_raise(raw_source) catch {
+              err => return encode_v8_error_for_esm(err)
+            }
+          } else {
+            raw_source
+          }
+          match cache_opt {
+            Some(cache_bytes) if cache_bytes.length() > 0 =>
+              encode_esm_ok_cached_reply(
+                @utf8.encode(resolved_id),
+                js_source,
+                cache_bytes,
+              )
+            _ => encode_esm_ok_reply(@utf8.encode(resolved_id), js_source)
+          }
         }
       }
     }
@@ -181,7 +237,7 @@ pub fn Context::set_module_resolver(
   ensure_host_dispatcher()
   ensure_esm_resolver()
   let slot_id = alloc_esm_resolver_slot()
-  esm_resolver_registry[slot_id] = { resolve, }
+  esm_resolver_registry[slot_id] = Plain(resolve)
 
   let out_err = Ref(b"")
   let status = mbt_v8_context_set_module_resolver(self.raw, slot_id, out_err)
@@ -248,7 +304,7 @@ pub fn Context::eval_esm(
   }
 
   let slot_id = alloc_esm_resolver_slot()
-  esm_resolver_registry[slot_id] = { resolve, }
+  esm_resolver_registry[slot_id] = Plain(resolve)
   defer esm_resolver_registry.remove(slot_id)
 
   let out_result = Ref(b"")
@@ -329,7 +385,7 @@ pub fn Context::load_esm(
   }
 
   let slot_id = alloc_esm_resolver_slot()
-  esm_resolver_registry[slot_id] = { resolve, }
+  esm_resolver_registry[slot_id] = Plain(resolve)
   defer esm_resolver_registry.remove(slot_id)
 
   self.eval_esm_start_with_slot(
@@ -339,6 +395,66 @@ pub fn Context::load_esm(
     t_ms,
     persist_mode=if persist_modules { 2 } else { 0 },
   )
+}
+
+///|
+/// Compile, instantiate, and start evaluating an ECMAScript module graph with
+/// optional V8 module Code Cache blobs (produced by
+/// `Isolate::compile_module_code_cache`) for both the entry module and resolved
+/// dependencies.
+///
+/// - When `strict_cache = false` (default), a rejected cache safely falls back
+///   to compiling from source.
+/// - When `strict_cache = true`, a non-empty cache rejected by V8 immediately
+///   raises `V8Error::CodeCacheRejected`.
+pub fn Context::load_esm_with_cache(
+  self : Context,
+  entry_specifier : String,
+  entry_source : Bytes,
+  entry_code_cache? : Bytes,
+  resolve : (String, String) -> (String, Bytes, Bytes?) raise V8Error,
+  timeout_ms? : Int32,
+  persist_modules~ : Bool = true,
+  strict_cache~ : Bool = false,
+) -> (V8Value, V8Value) raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
+  ensure_esm_resolver()
+  let entry_js = if is_ts_specifier(entry_specifier) {
+    strip_ts_utf8_or_raise(entry_source)
+  } else {
+    entry_source
+  }
+
+  let slot_id = alloc_esm_resolver_slot()
+  esm_resolver_registry[slot_id] = Cached(resolve)
+  defer esm_resolver_registry.remove(slot_id)
+
+  let entry_cache = match entry_code_cache {
+    Some(c) => c
+    None => b""
+  }
+  let out_eval = Ref(mbt_v8_value_placeholder())
+  let out_ns = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let persist_mode = if persist_modules { 2 } else { 0 }
+  let strict_flag = if strict_cache { 1 } else { 0 }
+  let status = mbt_v8_context_eval_esm_start_cached(
+    self.raw,
+    @utf8.encode(entry_specifier),
+    entry_js,
+    entry_cache,
+    slot_id,
+    t_ms,
+    persist_mode,
+    strict_flag,
+    out_eval,
+    out_ns,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  ({ raw: out_eval.val, }, { raw: out_ns.val, })
 }
 
 ///|
@@ -362,7 +478,7 @@ pub async fn Context::eval_esm_async(
 
   self.run_serialized_async(timeout_ms, deadline => {
     let slot_id = alloc_esm_resolver_slot()
-    esm_resolver_registry[slot_id] = { resolve, }
+    esm_resolver_registry[slot_id] = Plain(resolve)
     let prev_slot = Ref(0)
     let installed_slot = mbt_v8_context_set_active_esm_slot(
         self.raw,

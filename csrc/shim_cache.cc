@@ -70,6 +70,86 @@ int32_t mbt_v8_compile_code_cache(
 }
 
 MOONBIT_FFI_EXPORT
+int32_t mbt_v8_compile_module_code_cache(
+    void *isolate_handle,
+    moonbit_bytes_t specifier_utf8,
+    moonbit_bytes_t js_source_utf8,
+    int32_t eager,
+    moonbit_bytes_t *out_cache,
+    moonbit_bytes_t *out_err) {
+  auto *iso_h = static_cast<MbtIsolateHandle *>(isolate_handle);
+  MbtIsolateCore *core = retain_isolate_core_from_handle(iso_h);
+  if (core == nullptr || core->disposed.load(std::memory_order_acquire)) {
+    if (core != nullptr) {
+      core->release();
+    }
+    write_error_frame(out_err, -1, -1, "Isolate has been disposed", "");
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
+  CorePin core_pin(core, CorePin::AdoptTag{});
+  v8::Isolate *isolate = core->isolate;
+  v8::Locker locker(isolate);
+  v8::Isolate::Scope isolate_scope(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = v8::Context::New(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch try_catch(isolate);
+  EvalGuard eval_guard(core, 0);
+
+  const int32_t spec_len =
+      specifier_utf8 != nullptr ? Moonbit_array_length(specifier_utf8) : 0;
+  v8::Local<v8::String> name_str;
+  if (!v8::String::NewFromUtf8(
+           isolate, reinterpret_cast<const char *>(specifier_utf8),
+           v8::NewStringType::kNormal, spec_len)
+           .ToLocal(&name_str)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_INVALID_ARG, out_err);
+  }
+
+  const int32_t code_len =
+      js_source_utf8 != nullptr ? Moonbit_array_length(js_source_utf8) : 0;
+  v8::Local<v8::String> source_str;
+  if (!v8::String::NewFromUtf8(
+           isolate, reinterpret_cast<const char *>(js_source_utf8),
+           v8::NewStringType::kNormal, code_len)
+           .ToLocal(&source_str)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_INVALID_ARG, out_err);
+  }
+
+  v8::ScriptOrigin origin(
+      name_str, 0, 0, false, -1, v8::Local<v8::Value>(), false, false,
+      /*is_module=*/true);
+  v8::ScriptCompiler::Source source(source_str, origin);
+  const v8::ScriptCompiler::CompileOptions opts =
+      eager != 0 ? v8::ScriptCompiler::kEagerCompile
+                 : v8::ScriptCompiler::kNoCompileOptions;
+
+  v8::Local<v8::Module> mod;
+  if (!v8::ScriptCompiler::CompileModule(isolate, &source, opts).ToLocal(&mod) ||
+      is_terminated_or_requested(core, isolate, try_catch)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_SYNTAX, out_err);
+  }
+
+  std::unique_ptr<v8::ScriptCompiler::CachedData> cached(
+      v8::ScriptCompiler::CreateCodeCache(mod->GetUnboundModuleScript()));
+  if (!cached || cached->data == nullptr || cached->length <= 0) {
+    write_error_frame(out_err, -1, -1,
+                      "Failed to serialize V8 module code cache", "");
+    return MBT_V8_ERR_INTERNAL;
+  }
+
+  replace_bytes_ref(
+      out_cache,
+      make_bytes_from_ptr(reinterpret_cast<const char *>(cached->data),
+                          static_cast<size_t>(cached->length)));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
 int32_t mbt_v8_context_eval_with_code_cache(
     void *context_handle,
     moonbit_bytes_t source_or_placeholder,

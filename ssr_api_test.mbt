@@ -636,3 +636,147 @@ test "V8-SSR-04: Isolate::low_memory_notification reclaims garbage and is safe a
   // No-op on disposed Isolate
   iso.low_memory_notification()
 }
+
+///|
+test "V8-SSR-05: ESM module code cache compiles and loads across cold Isolates (JS and .ts)" {
+  let dep_src =
+    #|export interface Pair { a: number; b: number }
+    #|export function compute(p: Pair): number {
+    #|  let acc = 0;
+    #|  for (let i = 0; i < 100; i++) {
+    #|    acc += (p.a * i + p.b) % 97;
+    #|  }
+    #|  return acc;
+    #|}
+    #|
+  let entry_src =
+    #|import { compute } from './dep.ts';
+    #|export default {
+    #|  run(a: number, b: number): number {
+    #|    return compute({ a, b });
+    #|  },
+    #|};
+    #|
+  let dep_bytes = @utf8.encode(dep_src)
+  let entry_bytes = @utf8.encode(entry_src)
+
+  // 1. Compile module code caches in a warm-up Isolate
+  let warm_iso = @v8.Isolate::new()
+  let dep_cache = warm_iso.compile_module_code_cache("./dep.ts", dep_bytes)
+  let entry_cache = warm_iso.compile_module_code_cache("entry.ts", entry_bytes)
+  assert_true(dep_cache.length() > 0)
+  assert_true(entry_cache.length() > 0)
+  warm_iso.dispose()
+
+  // 2. Load in a fresh cold Isolate with strict_cache=true (proves V8 accepted BOTH caches)
+  let cold_iso = @v8.Isolate::new()
+  let cold_ctx = @v8.Context::new(cold_iso)
+  defer {
+    cold_ctx.dispose()
+    cold_iso.dispose()
+  }
+  let (ev, ns) = cold_ctx.load_esm_with_cache(
+    "entry.ts",
+    entry_bytes,
+    entry_code_cache=entry_cache,
+    (_ref, spec) => {
+      if spec == "./dep.ts" {
+        ("./dep.ts", dep_bytes, Some(dep_cache))
+      } else {
+        raise @v8.V8Error::ModuleError(
+          message="missing \{spec}",
+          stack="",
+          line=-1,
+          column=-1,
+        )
+      }
+    },
+    strict_cache=true,
+  )
+  cold_ctx.perform_microtask_checkpoint(timeout_ms=500)
+  assert_eq(ev.promise_state(cold_ctx), Fulfilled)
+  ev.dispose()
+
+  let def_obj = ns.get_property(cold_ctx, "default")
+  let run_fn = def_obj.get_property(cold_ctx, "run")
+  let a = cold_ctx.new_int32(7)
+  let b = cold_ctx.new_int32(13)
+  let res = run_fn.call(cold_ctx, def_obj, [a, b])
+  let expected = res.to_int32(cold_ctx)
+  assert_true(expected > 0)
+  res.dispose()
+  a.dispose()
+  b.dispose()
+  run_fn.dispose()
+  def_obj.dispose()
+  ns.dispose()
+
+  // 3. Corrupted cache with strict_cache=true raises CodeCacheRejected
+  let bad_cache = b"not-a-valid-v8-module-cache-blob-0123456789"
+  try
+    cold_ctx.load_esm_with_cache(
+      "bad.ts",
+      entry_bytes,
+      entry_code_cache=bad_cache,
+      (_r, s) => {
+        if s == "./dep.ts" {
+          ("./dep.ts", dep_bytes, None)
+        } else {
+          raise @v8.V8Error::ModuleError(
+            message="missing \{s}",
+            stack="",
+            line=-1,
+            column=-1,
+          )
+        }
+      },
+      persist_modules=false,
+      strict_cache=true,
+    )
+  catch {
+    @v8.V8Error::CodeCacheRejected(_) => ()
+    other => fail("expected CodeCacheRejected, got \{other}")
+  } noraise {
+    (e, n) => {
+      e.dispose()
+      n.dispose()
+      fail("expected CodeCacheRejected")
+    }
+  }
+
+  // 4. Corrupted cache with strict_cache=false safely falls back to source compilation
+  let (fb_ev, fb_ns) = cold_ctx.load_esm_with_cache(
+    "fallback.ts",
+    entry_bytes,
+    entry_code_cache=bad_cache,
+    (_r, s) => {
+      if s == "./dep.ts" {
+        ("./dep.ts", dep_bytes, Some(bad_cache))
+      } else {
+        raise @v8.V8Error::ModuleError(
+          message="missing \{s}",
+          stack="",
+          line=-1,
+          column=-1,
+        )
+      }
+    },
+    persist_modules=false,
+    strict_cache=false,
+  )
+  cold_ctx.perform_microtask_checkpoint(timeout_ms=500)
+  assert_eq(fb_ev.promise_state(cold_ctx), Fulfilled)
+  fb_ev.dispose()
+  let fb_def = fb_ns.get_property(cold_ctx, "default")
+  let fb_run = fb_def.get_property(cold_ctx, "run")
+  let fa = cold_ctx.new_int32(7)
+  let fb = cold_ctx.new_int32(13)
+  let fres = fb_run.call(cold_ctx, fb_def, [fa, fb])
+  assert_eq(fres.to_int32(cold_ctx), expected)
+  fres.dispose()
+  fa.dispose()
+  fb.dispose()
+  fb_run.dispose()
+  fb_def.dispose()
+  fb_ns.dispose()
+}

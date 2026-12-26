@@ -28,6 +28,42 @@ pub fn Isolate::compile_code_cache(
 }
 
 ///|
+/// Compile a single ECMAScript module into a V8 module Code Cache blob
+/// (`v8::ScriptCompiler::CreateCodeCache(mod->GetUnboundModuleScript())`).
+///
+/// - Specifiers ending in `.ts` / `.mts` / `.cts` are automatically stripped
+///   via `unmbt/ts-strip` before compiling the cache.
+/// - Intended to accelerate repeated cold starts of large SSR ES module
+///   bundles across worker Isolates in the same process.
+pub fn Isolate::compile_module_code_cache(
+  self : Isolate,
+  specifier : String,
+  source : Bytes,
+  eager~ : Bool = true,
+) -> Bytes raise V8Error {
+  let js_source = if is_ts_specifier(specifier) {
+    strip_ts_utf8_or_raise(source)
+  } else {
+    source
+  }
+  let out_cache = Ref(b"")
+  let out_err = Ref(b"")
+  let eager_flag = if eager { 1 } else { 0 }
+  let status = mbt_v8_compile_module_code_cache(
+    self.raw,
+    @utf8.encode(specifier),
+    js_source,
+    eager_flag,
+    out_cache,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  out_cache.val
+}
+
+///|
 /// Execute a script using a precompiled V8 Code Cache blob.
 ///
 /// Always checks `CachedData::rejected` before running and raises

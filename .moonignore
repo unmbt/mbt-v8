@@ -11,6 +11,7 @@ AGENTS.md
 scripts/build_v8_ci.yml
 scripts/ci_ts_smoke.mbtx
 scripts/run_asan.mbtx
+scripts/test_consumer.mbtx
 
 # Local build, cache, test262 checkout, prebuilt V8 binaries, and release archives
 _build/
