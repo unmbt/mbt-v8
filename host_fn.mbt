@@ -388,3 +388,34 @@ pub fn Context::register_value_fn(
     raise v8_error_from_status(status, out_err.val)
   }
 }
+
+///|
+/// Create a standalone strongly-typed JS `Function` `V8Value` backed by a
+/// MoonBit handler without attaching it to `globalThis`.
+///
+/// The returned `V8Value` can be attached to private host objects via
+/// `V8Value::set_property` or passed directly as a callback argument.
+pub fn Context::new_value_fn(
+  self : Context,
+  name~ : String = "",
+  handler : (Context, Array[V8Value]) -> V8Value raise V8Error,
+) -> V8Value raise V8Error {
+  let (slot_id, slots) = self.alloc_host_slot(ValueFn(handler))
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_context_new_value_fn(
+    self.raw,
+    @utf8.encode(name),
+    slot_id,
+    out_val,
+    out_err,
+  )
+  if status != 0 {
+    ignore(slots.pop())
+    if slots.is_empty() {
+      host_cleanup_empty_slots(self.id)
+    }
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}

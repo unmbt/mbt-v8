@@ -7,6 +7,7 @@ namespace {
 struct EsmEvalState {
   MbtContextCore *ctx_core = nullptr;
   int32_t resolver_slot_id = 0;
+  bool reuse_cached = false;
   std::unordered_map<std::string, v8::Global<v8::Module>> modules;
   // Multimap keyed by Module::GetIdentityHash() with exact Global<Module>* check
   // to eliminate 31-bit identity hash collisions.
@@ -698,12 +699,19 @@ v8::MaybeLocal<v8::Module> v8_esm_resolve_callback(
     return v8::MaybeLocal<v8::Module>();
   }
   auto mod_it = state->modules.find(edge_it->second);
-  if (mod_it == state->modules.end() || mod_it->second.IsEmpty()) {
-    isolate->ThrowException(v8::Exception::Error(
-        v8::String::NewFromUtf8Literal(isolate, "Module missing from cache")));
-    return v8::MaybeLocal<v8::Module>();
+  if (mod_it != state->modules.end() && !mod_it->second.IsEmpty()) {
+    return mod_it->second.Get(isolate);
   }
-  return mod_it->second.Get(isolate);
+  if (state->reuse_cached && state->ctx_core != nullptr) {
+    auto cached_it = state->ctx_core->dynamic_modules.find(edge_it->second);
+    if (cached_it != state->ctx_core->dynamic_modules.end() &&
+        !cached_it->second.IsEmpty()) {
+      return cached_it->second.Get(isolate);
+    }
+  }
+  isolate->ThrowException(v8::Exception::Error(
+      v8::String::NewFromUtf8Literal(isolate, "Module missing from cache")));
+  return v8::MaybeLocal<v8::Module>();
 }
 
 mbt_v8_status_t compile_instantiate_evaluate_esm(
@@ -715,6 +723,8 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
     moonbit_bytes_t entry_specifier_utf8,
     moonbit_bytes_t entry_source_utf8,
     int32_t resolver_slot_id,
+    bool persist_modules,
+    bool reuse_cached,
     v8::Local<v8::Value> *out_eval_val,
     v8::Local<v8::Value> *out_ns_val,
     moonbit_bytes_t *out_err) {
@@ -760,6 +770,7 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
   EsmEvalState state;
   state.ctx_core = ctx_core;
   state.resolver_slot_id = resolver_slot_id;
+  state.reuse_cached = reuse_cached;
   EsmStateGuard guard(&state);
 
   v8::Local<v8::Module> entry_mod;
@@ -888,7 +899,15 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
 
       state.resolved_edges[edge_key] = resolved_id;
 
-      if (state.modules.find(resolved_id) == state.modules.end()) {
+      bool already_present = state.modules.find(resolved_id) != state.modules.end();
+      if (!already_present && reuse_cached && ctx_core != nullptr) {
+        auto cached_it = ctx_core->dynamic_modules.find(resolved_id);
+        if (cached_it != ctx_core->dynamic_modules.end() &&
+            !cached_it->second.IsEmpty()) {
+          already_present = true;
+        }
+      }
+      if (!already_present) {
         v8::Local<v8::Module> dep_mod;
         mbt_v8_status_t dep_status = compile_module_from_bytes(
             resolved_id, dep_src.data(), static_cast<int32_t>(dep_src.size()),
@@ -932,7 +951,8 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
   // cache ONLY after Evaluate() completes without termination (C2 fix), so
   // subsequent dynamic import() calls share the exact same Module Record
   // instances without ever caching a terminated/un-evaluated module.
-  if (ctx_core != nullptr && !ctx_core->disposed.load(std::memory_order_acquire)) {
+  if (persist_modules && ctx_core != nullptr &&
+      !ctx_core->disposed.load(std::memory_order_acquire)) {
     for (auto &kv : state.modules) {
       if (kv.second.IsEmpty()) continue;
       if (ctx_core->dynamic_modules.find(kv.first) ==
@@ -1632,7 +1652,8 @@ int32_t mbt_v8_context_eval_esm(
   v8::Local<v8::Value> ns_val;
   mbt_v8_status_t status = compile_instantiate_evaluate_esm(
       core, ctx_core, isolate, context, try_catch, entry_specifier_utf8,
-      entry_source_utf8, resolver_slot_id, &eval_val, &ns_val, out_err);
+      entry_source_utf8, resolver_slot_id, /*persist_modules=*/true,
+      /*reuse_cached=*/false, &eval_val, &ns_val, out_err);
   if (status != MBT_V8_OK) {
     return status;
   }
@@ -1666,6 +1687,7 @@ int32_t mbt_v8_context_eval_esm_start(
     moonbit_bytes_t entry_source_utf8,
     int32_t resolver_slot_id,
     int32_t timeout_ms,
+    int32_t persist_modules,
     void **out_eval_value,
     void **out_namespace_value,
     moonbit_bytes_t *out_err) {
@@ -1696,9 +1718,13 @@ int32_t mbt_v8_context_eval_esm_start(
 
     v8::Local<v8::Value> eval_val;
     v8::Local<v8::Value> ns_val;
+    // persist_modules == 0: neither reuse nor publish (isolated load_esm)
+    // persist_modules == 1: publish only, compile fresh (eval_esm_async compat)
+    // persist_modules == 2: reuse cached modules AND publish (load_esm persist)
     mbt_v8_status_t status = compile_instantiate_evaluate_esm(
         core, ctx_core, isolate, context, try_catch, entry_specifier_utf8,
-        entry_source_utf8, resolver_slot_id, &eval_val, &ns_val, out_err);
+        entry_source_utf8, resolver_slot_id, persist_modules != 0,
+        persist_modules == 2, &eval_val, &ns_val, out_err);
     if (status != MBT_V8_OK) {
       return status;
     }

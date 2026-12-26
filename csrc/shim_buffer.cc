@@ -328,6 +328,74 @@ int32_t mbt_v8_buffer_attach_global(
 }
 
 MOONBIT_FFI_EXPORT
+int32_t mbt_v8_buffer_to_value(
+    void *context_handle,
+    void *buffer_handle,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  if (!validate_context_handle(context_handle, &ctx_core, out_err)) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
+  auto *buf_h = static_cast<MbtBufferHandle *>(buffer_handle);
+  if (buf_h == nullptr || buf_h->released || buf_h->core == nullptr ||
+      buf_h->backing_store == nullptr || !(*buf_h->backing_store)) {
+    write_error_frame(out_err, -1, -1, "V8Buffer has been disposed", "");
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+  if (buf_h->core != ctx_core->iso_core) {
+    write_error_frame(out_err, -1, -1,
+                      "V8Buffer belongs to a different Isolate", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
+    const size_t store_len = (*buf_h->backing_store)->ByteLength();
+    if (buf_h->byte_offset > store_len) {
+      write_error_frame(
+          out_err, -1, -1,
+          "Underlying ArrayBuffer shrunk past V8Buffer view offset", "");
+      return MBT_V8_ERR_INVALID_ARG;
+    }
+    const size_t eff_len = effective_buffer_length(buf_h);
+    v8::Local<v8::Uint8Array> u8;
+    if ((*buf_h->backing_store)->IsShared()) {
+      v8::Local<v8::SharedArrayBuffer> sab =
+          v8::SharedArrayBuffer::New(isolate, *buf_h->backing_store);
+      u8 = v8::Uint8Array::New(sab, buf_h->byte_offset, eff_len);
+    } else {
+      v8::Local<v8::ArrayBuffer> ab =
+          v8::ArrayBuffer::New(isolate, *buf_h->backing_store);
+      u8 = v8::Uint8Array::New(ab, buf_h->byte_offset, eff_len);
+    }
+    if (u8.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+    global_val = new v8::Global<v8::Value>(isolate, u8);
+  }
+
+  replace_obj_ref(out_value,
+                  make_value_handle(core, global_val, MBT_V8_VAL_UINT8_ARRAY));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
 int32_t mbt_v8_buffer_byte_length(void *buffer_handle) {
   auto *buf_h = static_cast<MbtBufferHandle *>(buffer_handle);
   const size_t len = effective_buffer_length(buf_h);

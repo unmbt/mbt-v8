@@ -614,4 +614,640 @@ int32_t mbt_v8_context_global_object(
   return MBT_V8_OK;
 }
 
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_new_int32(
+    void *context_handle,
+    int32_t int_val,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  if (!validate_context_handle(context_handle, &ctx_core, out_err)) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Value> val = v8::Integer::New(isolate, int_val);
+    global_val = new v8::Global<v8::Value>(isolate, val);
+  }
+
+  replace_obj_ref(out_value,
+                  make_value_handle(core, global_val, MBT_V8_VAL_NUMBER));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_new_object(
+    void *context_handle,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  if (!validate_context_handle(context_handle, &ctx_core, out_err)) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
+    v8::Local<v8::Object> obj = v8::Object::New(isolate);
+    if (obj.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+    global_val = new v8::Global<v8::Value>(isolate, obj);
+  }
+
+  replace_obj_ref(out_value,
+                  make_value_handle(core, global_val, MBT_V8_VAL_OBJECT));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_new_array(
+    void *context_handle,
+    int32_t length,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  if (!validate_context_handle(context_handle, &ctx_core, out_err)) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+  if (length < 0) {
+    write_error_frame(out_err, -1, -1, "Array length must be >= 0", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
+    v8::Local<v8::Array> arr = v8::Array::New(isolate, length);
+    if (arr.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+    global_val = new v8::Global<v8::Value>(isolate, arr);
+  }
+
+  replace_obj_ref(out_value,
+                  make_value_handle(core, global_val, MBT_V8_VAL_ARRAY));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_new_uint8_array(
+    void *context_handle,
+    moonbit_bytes_t data,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  if (!validate_context_handle(context_handle, &ctx_core, out_err)) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
+  const int32_t len = data != nullptr ? Moonbit_array_length(data) : 0;
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
+    if (core->bounded_allocator != nullptr &&
+        !core->bounded_allocator->can_allocate(static_cast<size_t>(len))) {
+      isolate->LowMemoryNotification();
+      if (!core->bounded_allocator->can_allocate(static_cast<size_t>(len))) {
+        write_error_frame(
+            out_err, -1, -1,
+            "Uint8Array allocation exceeds Isolate max_heap_mb limit", "");
+        return MBT_V8_ERR_OUT_OF_MEMORY;
+      }
+    }
+
+    std::shared_ptr<v8::BackingStore> bs = v8::ArrayBuffer::NewBackingStore(
+        isolate, static_cast<size_t>(len),
+        len > 0 ? v8::BackingStoreInitializationMode::kUninitialized
+                : v8::BackingStoreInitializationMode::kZeroInitialized);
+    if (!bs) {
+      write_error_frame(out_err, -1, -1,
+                        "Failed to allocate Uint8Array BackingStore", "");
+      return core->max_heap_bytes > 0 ? MBT_V8_ERR_OUT_OF_MEMORY
+                                      : MBT_V8_ERR_INTERNAL;
+    }
+    if (len > 0 && bs->Data() != nullptr) {
+      std::memcpy(bs->Data(), data, static_cast<size_t>(len));
+    }
+
+    v8::Local<v8::ArrayBuffer> ab =
+        v8::ArrayBuffer::New(isolate, std::move(bs));
+    v8::Local<v8::Uint8Array> u8 =
+        v8::Uint8Array::New(ab, 0, static_cast<size_t>(len));
+    if (u8.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+    global_val = new v8::Global<v8::Value>(isolate, u8);
+  }
+
+  replace_obj_ref(out_value,
+                  make_value_handle(core, global_val, MBT_V8_VAL_UINT8_ARRAY));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_to_int32(
+    void *context_handle,
+    void *value_handle,
+    int32_t *out_int32,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *val_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, value_handle, &ctx_core,
+                                  &val_h, out_err, &err_status)) {
+    return err_status;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Locker locker(isolate);
+  v8::Isolate::Scope isolate_scope(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch try_catch(isolate);
+  EvalGuard eval_guard(core, 0);
+
+  v8::Local<v8::Value> val = val_h->global_val->Get(isolate);
+  int32_t num = 0;
+  if (!val->Int32Value(context).To(&num) ||
+      is_terminated_or_requested(core, isolate, try_catch)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_RUNTIME, out_err);
+  }
+  if (out_int32 != nullptr) {
+    *out_int32 = num;
+  }
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_get_property(
+    void *context_handle,
+    void *obj_handle,
+    moonbit_string_t key_utf16,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *obj_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, obj_handle, &ctx_core, &obj_h,
+                                  out_err, &err_status)) {
+    return err_status;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+  int32_t type_tag = MBT_V8_VAL_UNDEFINED;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
+    v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
+    if (!raw_obj->IsObject()) {
+      write_error_frame(out_err, -1, -1,
+                        "Expected an Object value for get_property", "");
+      return MBT_V8_ERR_INVALID_ARG;
+    }
+    v8::Local<v8::String> key_str;
+    if (!make_v8_string_from_moonbit(isolate, key_utf16).ToLocal(&key_str)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_INVALID_ARG, out_err);
+    }
+
+    v8::Local<v8::Value> prop_val;
+    if (!raw_obj.As<v8::Object>()->Get(context, key_str).ToLocal(&prop_val) ||
+        is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+
+    type_tag = classify_v8_value(prop_val);
+    global_val = new v8::Global<v8::Value>(isolate, prop_val);
+  }
+
+  replace_obj_ref(out_value, make_value_handle(core, global_val, type_tag));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_set_property(
+    void *context_handle,
+    void *obj_handle,
+    moonbit_string_t key_utf16,
+    void *val_handle,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *obj_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, obj_handle, &ctx_core, &obj_h,
+                                  out_err, &err_status)) {
+    return err_status;
+  }
+  MbtContextCore *val_ctx_core = nullptr;
+  MbtValueHandle *val_h = nullptr;
+  if (!validate_context_and_value(context_handle, val_handle, &val_ctx_core,
+                                  &val_h, out_err, &err_status)) {
+    return err_status;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Locker locker(isolate);
+  v8::Isolate::Scope isolate_scope(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch try_catch(isolate);
+  EvalGuard eval_guard(core, 0);
+
+  v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
+  if (!raw_obj->IsObject()) {
+    write_error_frame(out_err, -1, -1,
+                      "Expected an Object value for set_property", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  v8::Local<v8::String> key_str;
+  if (!make_v8_string_from_moonbit(isolate, key_utf16).ToLocal(&key_str)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_INVALID_ARG, out_err);
+  }
+  v8::Local<v8::Value> val = val_h->global_val->Get(isolate);
+
+  bool ok = false;
+  if (!raw_obj.As<v8::Object>()->Set(context, key_str, val).To(&ok) ||
+      is_terminated_or_requested(core, isolate, try_catch)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_RUNTIME, out_err);
+  }
+  if (!ok) {
+    write_error_frame(out_err, -1, -1,
+                      "Failed to set property on target object", "");
+    return MBT_V8_ERR_RUNTIME;
+  }
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_delete_property(
+    void *context_handle,
+    void *obj_handle,
+    moonbit_string_t key_utf16,
+    int32_t *out_deleted,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *obj_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, obj_handle, &ctx_core, &obj_h,
+                                  out_err, &err_status)) {
+    return err_status;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Locker locker(isolate);
+  v8::Isolate::Scope isolate_scope(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch try_catch(isolate);
+  EvalGuard eval_guard(core, 0);
+
+  v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
+  if (!raw_obj->IsObject()) {
+    write_error_frame(out_err, -1, -1,
+                      "Expected an Object value for delete_property", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  v8::Local<v8::String> key_str;
+  if (!make_v8_string_from_moonbit(isolate, key_utf16).ToLocal(&key_str)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_INVALID_ARG, out_err);
+  }
+
+  bool deleted = false;
+  if (!raw_obj.As<v8::Object>()->Delete(context, key_str).To(&deleted) ||
+      is_terminated_or_requested(core, isolate, try_catch)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_RUNTIME, out_err);
+  }
+  if (out_deleted != nullptr) {
+    *out_deleted = deleted ? 1 : 0;
+  }
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_get_index(
+    void *context_handle,
+    void *obj_handle,
+    int32_t index,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *obj_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, obj_handle, &ctx_core, &obj_h,
+                                  out_err, &err_status)) {
+    return err_status;
+  }
+  if (index < 0) {
+    write_error_frame(out_err, -1, -1, "Index must be >= 0", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+  int32_t type_tag = MBT_V8_VAL_UNDEFINED;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
+    v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
+    if (!raw_obj->IsObject()) {
+      write_error_frame(out_err, -1, -1,
+                        "Expected an Object value for get_index", "");
+      return MBT_V8_ERR_INVALID_ARG;
+    }
+
+    v8::Local<v8::Value> elem;
+    if (!raw_obj.As<v8::Object>()
+             ->Get(context, static_cast<uint32_t>(index))
+             .ToLocal(&elem) ||
+        is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+
+    type_tag = classify_v8_value(elem);
+    global_val = new v8::Global<v8::Value>(isolate, elem);
+  }
+
+  replace_obj_ref(out_value, make_value_handle(core, global_val, type_tag));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_set_index(
+    void *context_handle,
+    void *obj_handle,
+    int32_t index,
+    void *val_handle,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *obj_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, obj_handle, &ctx_core, &obj_h,
+                                  out_err, &err_status)) {
+    return err_status;
+  }
+  MbtContextCore *val_ctx_core = nullptr;
+  MbtValueHandle *val_h = nullptr;
+  if (!validate_context_and_value(context_handle, val_handle, &val_ctx_core,
+                                  &val_h, out_err, &err_status)) {
+    return err_status;
+  }
+  if (index < 0) {
+    write_error_frame(out_err, -1, -1, "Index must be >= 0", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Locker locker(isolate);
+  v8::Isolate::Scope isolate_scope(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch try_catch(isolate);
+  EvalGuard eval_guard(core, 0);
+
+  v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
+  if (!raw_obj->IsObject()) {
+    write_error_frame(out_err, -1, -1,
+                      "Expected an Object value for set_index", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  v8::Local<v8::Value> val = val_h->global_val->Get(isolate);
+
+  bool ok = false;
+  if (!raw_obj.As<v8::Object>()
+           ->Set(context, static_cast<uint32_t>(index), val)
+           .To(&ok) ||
+      is_terminated_or_requested(core, isolate, try_catch)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_RUNTIME, out_err);
+  }
+  if (!ok) {
+    write_error_frame(out_err, -1, -1, "Failed to set index on target object",
+                      "");
+    return MBT_V8_ERR_RUNTIME;
+  }
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_array_length(
+    void *context_handle,
+    void *val_handle,
+    int32_t *out_len,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *val_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, val_handle, &ctx_core, &val_h,
+                                  out_err, &err_status)) {
+    return err_status;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Locker locker(isolate);
+  v8::Isolate::Scope isolate_scope(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+  v8::Context::Scope context_scope(context);
+
+  v8::Local<v8::Value> val = val_h->global_val->Get(isolate);
+  if (!val->IsArray()) {
+    write_error_frame(out_err, -1, -1, "Expected a JavaScript Array", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  const uint32_t len = val.As<v8::Array>()->Length();
+  if (len > static_cast<uint32_t>(INT32_MAX)) {
+    write_error_frame(out_err, -1, -1, "Array length exceeds Int32 limit", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
+  if (out_len != nullptr) {
+    *out_len = static_cast<int32_t>(len);
+  }
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_call(
+    void *context_handle,
+    void *fn_handle,
+    void *recv_handle,
+    void **args_handles,
+    int32_t timeout_ms,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *fn_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, fn_handle, &ctx_core, &fn_h,
+                                  out_err, &err_status)) {
+    return err_status;
+  }
+  MbtContextCore *recv_ctx_core = nullptr;
+  MbtValueHandle *recv_h = nullptr;
+  if (!validate_context_and_value(context_handle, recv_handle, &recv_ctx_core,
+                                  &recv_h, out_err, &err_status)) {
+    return err_status;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  const int32_t argc =
+      args_handles != nullptr ? Moonbit_array_length(args_handles) : 0;
+  for (int32_t i = 0; i < argc; ++i) {
+    auto *arg_h = static_cast<MbtValueHandle *>(args_handles[i]);
+    if (arg_h == nullptr || arg_h->released || arg_h->core == nullptr ||
+        arg_h->global_val == nullptr || arg_h->global_val->IsEmpty()) {
+      write_error_frame(out_err, -1, -1, "V8Value argument has been disposed",
+                        "");
+      return MBT_V8_ERR_ISOLATE_DISPOSED;
+    }
+    if (arg_h->core != core) {
+      write_error_frame(out_err, -1, -1,
+                        "V8Value argument belongs to a different Isolate", "");
+      return MBT_V8_ERR_INVALID_ARG;
+    }
+  }
+
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+  int32_t type_tag = MBT_V8_VAL_UNDEFINED;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, timeout_ms);
+
+    v8::Local<v8::Value> fn_val = fn_h->global_val->Get(isolate);
+    if (!fn_val->IsFunction()) {
+      write_error_frame(out_err, -1, -1,
+                        "Expected a JavaScript Function for call", "");
+      return MBT_V8_ERR_INVALID_ARG;
+    }
+    v8::Local<v8::Value> recv_val = recv_h->global_val->Get(isolate);
+
+    std::vector<v8::Local<v8::Value>> argv;
+    argv.reserve(static_cast<size_t>(argc));
+    for (int32_t i = 0; i < argc; ++i) {
+      auto *arg_h = static_cast<MbtValueHandle *>(args_handles[i]);
+      argv.push_back(arg_h->global_val->Get(isolate));
+    }
+
+    v8::Local<v8::Value> result;
+    if (!fn_val.As<v8::Function>()
+             ->Call(context, recv_val, argc, argv.empty() ? nullptr : argv.data())
+             .ToLocal(&result) ||
+        is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+
+    eval_guard.stop_watchdog();
+    type_tag = classify_v8_value(result);
+    global_val = new v8::Global<v8::Value>(isolate, result);
+  }
+
+  replace_obj_ref(out_value, make_value_handle(core, global_val, type_tag));
+  return MBT_V8_OK;
+}
+
 }  // extern "C"

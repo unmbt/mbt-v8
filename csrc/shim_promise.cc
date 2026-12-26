@@ -354,6 +354,110 @@ int32_t mbt_v8_value_promise_result_utf16(
 }
 
 MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_promise_result_value(
+    void *context_handle,
+    void *value_handle,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *val_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, value_handle, &ctx_core,
+                                  &val_h, out_err, &err_status)) {
+    return err_status;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+  int32_t type_tag = MBT_V8_VAL_UNDEFINED;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
+    v8::Local<v8::Value> val = val_h->global_val->Get(isolate);
+    if (!val->IsPromise()) {
+      write_error_frame(out_err, -1, -1, "Expected a JavaScript Promise", "");
+      return MBT_V8_ERR_INVALID_ARG;
+    }
+    v8::Local<v8::Promise> promise = val.As<v8::Promise>();
+    if (promise->State() == v8::Promise::kPending) {
+      write_error_frame(out_err, -1, -1, "Promise is still pending", "");
+      return MBT_V8_ERR_RUNTIME;
+    }
+    if (promise->State() == v8::Promise::kRejected) {
+      v8::Local<v8::Value> exc = promise->Result();
+      promise->MarkAsHandled();
+      return write_exception_value_error(
+          core, isolate, context, try_catch, exc, out_err);
+    }
+
+    v8::Local<v8::Value> res = promise->Result();
+    type_tag = classify_v8_value(res);
+    global_val = new v8::Global<v8::Value>(isolate, res);
+  }
+
+  replace_obj_ref(out_value, make_value_handle(core, global_val, type_tag));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_promise_reason_value(
+    void *context_handle,
+    void *value_handle,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  MbtValueHandle *val_h = nullptr;
+  mbt_v8_status_t err_status = MBT_V8_OK;
+  if (!validate_context_and_value(context_handle, value_handle, &ctx_core,
+                                  &val_h, out_err, &err_status)) {
+    return err_status;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+  int32_t type_tag = MBT_V8_VAL_UNDEFINED;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+
+    v8::Local<v8::Value> val = val_h->global_val->Get(isolate);
+    if (!val->IsPromise()) {
+      write_error_frame(out_err, -1, -1, "Expected a JavaScript Promise", "");
+      return MBT_V8_ERR_INVALID_ARG;
+    }
+    v8::Local<v8::Promise> promise = val.As<v8::Promise>();
+    if (promise->State() != v8::Promise::kRejected) {
+      write_error_frame(out_err, -1, -1, "Promise is not rejected", "");
+      return MBT_V8_ERR_INVALID_ARG;
+    }
+    v8::Local<v8::Value> reason = promise->Result();
+    promise->MarkAsHandled();
+    type_tag = classify_v8_value(reason);
+    global_val = new v8::Global<v8::Value>(isolate, reason);
+  }
+
+  replace_obj_ref(out_value, make_value_handle(core, global_val, type_tag));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
 void mbt_v8_set_timer_callback(mbt_v8_timer_event_fn callback) {
   g_timer_callback.store(callback, std::memory_order_release);
 }

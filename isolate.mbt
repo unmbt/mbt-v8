@@ -179,6 +179,13 @@ pub fn Isolate::cancel_terminate_execution(self : Isolate) -> Unit {
 }
 
 ///|
+/// Notify V8 of low memory pressure so it performs aggressive garbage
+/// collection (`v8::Isolate::LowMemoryNotification`). No-op if disposed.
+pub fn Isolate::low_memory_notification(self : Isolate) -> Unit {
+  mbt_v8_isolate_low_memory_notification(self.raw)
+}
+
+///|
 /// Query live V8 heap statistics (`v8::Isolate::GetHeapStatistics`).
 pub fn Isolate::heap_statistics(self : Isolate) -> HeapStatistics raise V8Error {
   let out_stats = Ref(b"")

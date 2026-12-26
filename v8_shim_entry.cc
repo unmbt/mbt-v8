@@ -1,3 +1,3 @@
 // Native stub entry point for `moon.pkg`.
-// csrc-fingerprint: 9f1bb8694f79298e
+// csrc-fingerprint: 324cb1590d44d6e3
 #include "csrc/v8_shim.cc"

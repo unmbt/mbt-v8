@@ -312,3 +312,99 @@ test "H1 + M2 + M3: module resolver cleanup after failed register_fn, new_realm 
   assert_eq(mbt_v8_live_contexts(), base_ctx)
   ignore(saved)
 }
+
+///|
+test "V8-SSR-01..04: zero live isolates/contexts/values/buffers/slots across new SSR APIs" {
+  let base_iso = mbt_v8_live_isolates()
+  let base_ctx = mbt_v8_live_contexts()
+  let base_val = mbt_v8_live_values()
+  let base_buf = mbt_v8_live_buffers()
+  let base_reg = host_registry.length()
+  let base_esm = esm_resolver_registry.length()
+
+  for i in 0..<20 {
+    let iso = Isolate::new()
+    let ctx = Context::new(iso)
+
+    let obj = ctx.new_object()
+    let arr = ctx.new_array(length=2)
+    let n = ctx.new_int32(i)
+    let u8 = ctx.new_uint8_array(b"hello")
+    let buf = iso.buffer_from_bytes(b"world")
+    let buf_val = buf.to_value(ctx)
+    let host_fn = ctx.new_value_fn(name="echo", (c, args) => {
+      c.new_int32(args[0].to_int32(c) + 1)
+    })
+
+    obj.set_property(ctx, "n", n)
+    obj.set_property(ctx, "u8", u8)
+    obj.set_property(ctx, "buf", buf_val)
+    obj.set_property(ctx, "echo", host_fn)
+    arr.set_index(ctx, 0, n)
+    arr.set_index(ctx, 1, obj)
+
+    let got_fn = obj.get_property(ctx, "echo")
+    let ret = got_fn.call(ctx, obj, [n])
+    assert_eq(ret.to_int32(ctx), i + 1)
+    assert_eq(arr.array_length(ctx), 2)
+    assert_eq(obj.delete_property(ctx, "u8"), true)
+
+    let p = ctx.eval_value("Promise.resolve({ ok: 1 })")
+    assert_eq(p.promise_state(ctx), Fulfilled)
+    let pr = p.promise_result(ctx)
+    let ok = pr.get_property(ctx, "ok")
+    assert_eq(ok.to_int32(ctx), 1)
+
+    let rej = ctx.eval_value("Promise.reject({ code: 500 })")
+    let reason = rej.promise_reason(ctx)
+    let code = reason.get_property(ctx, "code")
+    assert_eq(code.to_int32(ctx), 500)
+
+    let (ev, ns) = ctx.load_esm(
+      "m.mjs",
+      b"export const v = 9;",
+      (_r, _s) => {
+        raise ModuleError(message="none", stack="", line=-1, column=-1)
+      },
+      persist_modules=i % 2 == 0,
+    )
+    ctx.perform_microtask_checkpoint(timeout_ms=100)
+    let v_prop = ns.get_property(ctx, "v")
+    assert_eq(v_prop.to_int32(ctx), 9)
+
+    iso.low_memory_notification()
+
+    if i % 2 == 0 {
+      v_prop.dispose()
+      ev.dispose()
+      ns.dispose()
+      code.dispose()
+      reason.dispose()
+      rej.dispose()
+      ok.dispose()
+      pr.dispose()
+      p.dispose()
+      ret.dispose()
+      got_fn.dispose()
+      host_fn.dispose()
+      buf_val.dispose()
+      buf.dispose()
+      u8.dispose()
+      n.dispose()
+      arr.dispose()
+      obj.dispose()
+      ctx.dispose()
+      iso.dispose()
+    } else {
+      // Rely on RC finalizers (and out-of-order dispose)
+      iso.dispose()
+    }
+  }
+
+  assert_eq(mbt_v8_live_isolates(), base_iso)
+  assert_eq(mbt_v8_live_contexts(), base_ctx)
+  assert_eq(mbt_v8_live_values(), base_val)
+  assert_eq(mbt_v8_live_buffers(), base_buf)
+  assert_eq(host_registry.length(), base_reg)
+  assert_eq(esm_resolver_registry.length(), base_esm)
+}

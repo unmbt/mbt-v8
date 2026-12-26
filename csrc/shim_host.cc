@@ -461,6 +461,69 @@ int32_t mbt_v8_context_register_value_fn(
 }
 
 MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_new_value_fn(
+    void *context_handle,
+    moonbit_bytes_t name_utf8,
+    int32_t slot_id,
+    void **out_value,
+    moonbit_bytes_t *out_err) {
+  MbtContextCore *ctx_core = nullptr;
+  if (!validate_context_handle(context_handle, &ctx_core, out_err)) {
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
+  MbtIsolateCore *core = ctx_core->iso_core;
+  CorePin core_pin(core);
+  ContextPin ctx_pin(ctx_core);
+  v8::Isolate *isolate = core->isolate;
+  v8::Global<v8::Value> *global_val = nullptr;
+
+  {
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
+    const uint64_t packed =
+        (static_cast<uint64_t>(static_cast<uint32_t>(ctx_core->context_id)) << 32) |
+        static_cast<uint64_t>(static_cast<uint32_t>(slot_id));
+    v8::Local<v8::BigInt> slot_val =
+        v8::BigInt::NewFromUnsigned(isolate, packed);
+    v8::Local<v8::FunctionTemplate> tmpl = v8::FunctionTemplate::New(
+        isolate, v8_value_host_callback_trampoline, slot_val);
+    v8::Local<v8::Function> fn;
+    if (!tmpl->GetFunction(context).ToLocal(&fn) ||
+        is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+
+    const int32_t name_len =
+        name_utf8 != nullptr ? Moonbit_array_length(name_utf8) : 0;
+    if (name_len > 0) {
+      v8::Local<v8::String> fn_name;
+      if (!v8::String::NewFromUtf8(
+               isolate, reinterpret_cast<const char *>(name_utf8),
+               v8::NewStringType::kNormal, name_len)
+               .ToLocal(&fn_name)) {
+        return write_try_catch_error(core, isolate, context, try_catch,
+                                     MBT_V8_ERR_INVALID_ARG, out_err);
+      }
+      fn->SetName(fn_name);
+    }
+
+    global_val = new v8::Global<v8::Value>(isolate, fn);
+  }
+
+  replace_obj_ref(out_value,
+                  make_value_handle(core, global_val, MBT_V8_VAL_FUNCTION));
+  return MBT_V8_OK;
+}
+
+MOONBIT_FFI_EXPORT
 int32_t mbt_v8_host_current_context(
     void **out_context,
     int32_t *out_isolate_id,

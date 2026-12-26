@@ -1,4 +1,82 @@
 ///|
+/// State of a JavaScript `Promise` value.
+#derive(Debug, Eq)
+pub(all) enum PromiseState {
+  NotPromise
+  Pending
+  Fulfilled
+  Rejected
+}
+
+///|
+/// Inspect the `PromiseState` of `self` inside `ctx`.
+pub fn V8Value::promise_state(
+  self : V8Value,
+  ctx : Context,
+) -> PromiseState raise V8Error {
+  let out_state = Ref(0)
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_promise_state(ctx.raw, self.raw, out_state, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  match out_state.val {
+    1 => Pending
+    2 => Fulfilled
+    3 => Rejected
+    _ => NotPromise
+  }
+}
+
+///|
+/// Extract the fulfilled result `V8Value` of a settled JS `Promise`.
+///
+/// - If `self` is not a `Promise`, raises `InvalidArgument`.
+/// - If `self` is still `Pending`, raises `RuntimeError`.
+/// - If `self` is `Rejected`, marks the rejection handled and raises a
+///   `RuntimeError` with the native `Error` message and stack trace (without
+///   invoking untrusted getters on arbitrary thrown objects).
+pub fn V8Value::promise_result(
+  self : V8Value,
+  ctx : Context,
+) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_promise_result_value(
+    ctx.raw,
+    self.raw,
+    out_val,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
+/// Extract the raw rejection reason `V8Value` of a `Rejected` JS `Promise` and
+/// mark the rejection handled.
+/// Raises `InvalidArgument` if `self` is not a `Rejected` `Promise`.
+pub fn V8Value::promise_reason(
+  self : V8Value,
+  ctx : Context,
+) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_promise_reason_value(
+    ctx.raw,
+    self.raw,
+    out_val,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
 priv enum TimerEvent {
   Spawn(Int32, Int32, Bool)
   Cancel(Int32)

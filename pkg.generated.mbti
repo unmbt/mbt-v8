@@ -43,11 +43,17 @@ pub fn Context::eval_ts_utf8(Self, Bytes, filename? : String, timeout_ms? : Int3
 pub fn Context::eval_value(Self, String, filename? : String, timeout_ms? : Int32) -> V8Value raise V8Error
 pub fn Context::eval_with_code_cache(Self, Bytes, Bytes, filename? : String, timeout_ms? : Int32) -> String raise V8Error
 pub fn Context::global_object(Self) -> V8Value raise V8Error
+pub fn Context::load_esm(Self, String, Bytes, (String, String) -> (String, Bytes) raise V8Error, timeout_ms? : Int32, persist_modules? : Bool) -> (V8Value, V8Value) raise V8Error
 pub fn Context::new(Isolate) -> Self raise V8Error
+pub fn Context::new_array(Self, length? : Int32) -> V8Value raise V8Error
 pub fn Context::new_bool(Self, Bool) -> V8Value raise V8Error
+pub fn Context::new_int32(Self, Int32) -> V8Value raise V8Error
 pub fn Context::new_number(Self, Double) -> V8Value raise V8Error
+pub fn Context::new_object(Self) -> V8Value raise V8Error
 pub fn Context::new_realm(Self) -> Self raise V8Error
 pub fn Context::new_string(Self, String) -> V8Value raise V8Error
+pub fn Context::new_uint8_array(Self, Bytes) -> V8Value raise V8Error
+pub fn Context::new_value_fn(Self, name? : String, (Self, Array[V8Value]) -> V8Value raise V8Error) -> V8Value raise V8Error
 pub fn Context::null(Self) -> V8Value raise V8Error
 pub fn Context::perform_microtask_checkpoint(Self, timeout_ms? : Int32) -> Unit raise V8Error
 pub fn Context::register_ctx_fn(Self, String, (Self, Array[String]) -> String raise V8Error) -> Unit raise V8Error
@@ -78,11 +84,20 @@ pub fn Isolate::cancel_terminate_execution(Self) -> Unit
 pub fn Isolate::compile_code_cache(Self, Bytes, eager? : Bool) -> Bytes raise V8Error
 pub fn Isolate::dispose(Self) -> Unit
 pub fn Isolate::heap_statistics(Self) -> HeapStatistics raise V8Error
+pub fn Isolate::low_memory_notification(Self) -> Unit
 pub fn Isolate::new(snapshot? : Bytes, max_heap_mb? : Int32, max_host_args_bytes? : Int32, max_stack_kb? : Int32) -> Self raise V8Error
 pub fn Isolate::new_buffer(Self, Int32) -> V8Buffer raise V8Error
 pub fn Isolate::perform_microtask_checkpoint(Self) -> Unit
 pub fn Isolate::terminate_execution(Self) -> Unit
 pub fn[T] Isolate::with_new(snapshot? : Bytes, max_heap_mb? : Int32, max_host_args_bytes? : Int32, max_stack_kb? : Int32, (Self) -> T raise) -> T raise
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PromiseState {
+  NotPromise
+  Pending
+  Fulfilled
+  Rejected
+}
 
 type V8Buffer
 pub fn V8Buffer::attach_global(Self, Context, String) -> Unit raise V8Error
@@ -91,15 +106,27 @@ pub fn V8Buffer::get(Self, Int32) -> Byte raise V8Error
 pub fn V8Buffer::length(Self) -> Int32
 pub fn V8Buffer::read_bytes(Self, offset? : Int32, length? : Int32) -> Bytes raise V8Error
 pub fn V8Buffer::set(Self, Int32, Byte) -> Unit raise V8Error
+pub fn V8Buffer::to_value(Self, Context) -> V8Value raise V8Error
 pub fn V8Buffer::write_bytes(Self, Bytes, offset? : Int32) -> Unit raise V8Error
 
 type V8Value
+pub fn V8Value::array_length(Self, Context) -> Int32 raise V8Error
+pub fn V8Value::call(Self, Context, Self, Array[Self], timeout_ms? : Int32) -> Self raise V8Error
+pub fn V8Value::delete_property(Self, Context, String) -> Bool raise V8Error
 pub fn V8Value::dispose(Self) -> Unit
+pub fn V8Value::get_index(Self, Context, Int32) -> Self raise V8Error
+pub fn V8Value::get_property(Self, Context, String) -> Self raise V8Error
 pub fn V8Value::kind(Self) -> V8ValueKind
+pub fn V8Value::promise_reason(Self, Context) -> Self raise V8Error
+pub fn V8Value::promise_result(Self, Context) -> Self raise V8Error
+pub fn V8Value::promise_state(Self, Context) -> PromiseState raise V8Error
+pub fn V8Value::set_index(Self, Context, Int32, Self) -> Unit raise V8Error
+pub fn V8Value::set_property(Self, Context, String, Self) -> Unit raise V8Error
 pub fn V8Value::to_bool(Self, Context) -> Bool raise V8Error
 pub fn V8Value::to_buffer(Self, Context) -> V8Buffer raise V8Error
 pub fn V8Value::to_bytes(Self, Context) -> Bytes raise V8Error
 pub fn V8Value::to_double(Self, Context) -> Double raise V8Error
+pub fn V8Value::to_int32(Self, Context) -> Int32 raise V8Error
 pub fn V8Value::to_json(Self, Context) -> String raise V8Error
 pub fn V8Value::to_string(Self, Context) -> String raise V8Error
 

@@ -70,6 +70,9 @@ MOONBIT_FFI_EXPORT
 void mbt_v8_isolate_cancel_terminate_execution(void *isolate_handle);
 
 MOONBIT_FFI_EXPORT
+void mbt_v8_isolate_low_memory_notification(void *isolate_handle);
+
+MOONBIT_FFI_EXPORT
 int32_t mbt_v8_isolate_heap_statistics(
   void *isolate_handle,
   moonbit_bytes_t *out_stats_bytes,
@@ -152,6 +155,15 @@ int32_t mbt_v8_context_register_value_fn(
   moonbit_bytes_t *out_err
 );
 
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_context_new_value_fn(
+  void *context_handle,
+  moonbit_bytes_t name_utf8,
+  int32_t slot_id,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
 // Borrowed non-owning Context view inside an active host callback (eliminates U3 cycles)
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_host_current_context(
@@ -188,6 +200,109 @@ int32_t mbt_v8_value_new_primitive(
   int32_t bool_val,
   double num_val,
   moonbit_string_t str_val,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_new_int32(
+  void *context_handle,
+  int32_t int_val,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_new_object(
+  void *context_handle,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_new_array(
+  void *context_handle,
+  int32_t length,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_new_uint8_array(
+  void *context_handle,
+  moonbit_bytes_t data,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_to_int32(
+  void *context_handle,
+  void *value_handle,
+  int32_t *out_int32,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_get_property(
+  void *context_handle,
+  void *obj_handle,
+  moonbit_string_t key_utf16,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_set_property(
+  void *context_handle,
+  void *obj_handle,
+  moonbit_string_t key_utf16,
+  void *val_handle,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_delete_property(
+  void *context_handle,
+  void *obj_handle,
+  moonbit_string_t key_utf16,
+  int32_t *out_deleted,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_get_index(
+  void *context_handle,
+  void *obj_handle,
+  int32_t index,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_set_index(
+  void *context_handle,
+  void *obj_handle,
+  int32_t index,
+  void *val_handle,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_array_length(
+  void *context_handle,
+  void *val_handle,
+  int32_t *out_len,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_call(
+  void *context_handle,
+  void *fn_handle,
+  void *recv_handle,
+  void **args_handles,
+  int32_t timeout_ms,
   void **out_value,
   moonbit_bytes_t *out_err
 );
@@ -323,6 +438,7 @@ int32_t mbt_v8_context_eval_esm_start(
   moonbit_bytes_t entry_source_utf8,
   int32_t resolver_slot_id,
   int32_t timeout_ms,
+  int32_t persist_modules,
   void **out_eval_value,
   void **out_namespace_value,
   moonbit_bytes_t *out_err
@@ -403,6 +519,14 @@ int32_t mbt_v8_buffer_attach_global(
 );
 
 MOONBIT_FFI_EXPORT
+int32_t mbt_v8_buffer_to_value(
+  void *context_handle,
+  void *buffer_handle,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
 int32_t mbt_v8_buffer_byte_length(void *buffer_handle);
 
 MOONBIT_FFI_EXPORT
@@ -465,6 +589,22 @@ int32_t mbt_v8_value_promise_result_utf16(
   void *value_handle,
   int32_t timeout_ms,
   moonbit_string_t *out_result_utf16,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_promise_result_value(
+  void *context_handle,
+  void *value_handle,
+  void **out_value,
+  moonbit_bytes_t *out_err
+);
+
+MOONBIT_FFI_EXPORT
+int32_t mbt_v8_value_promise_reason_value(
+  void *context_handle,
+  void *value_handle,
+  void **out_value,
   moonbit_bytes_t *out_err
 );
 

@@ -275,6 +275,7 @@ fn Context::eval_esm_start_with_slot(
   entry_js : Bytes,
   slot_id : Int32,
   timeout_ms : Int32,
+  persist_mode~ : Int32 = 1,
 ) -> (V8Value, V8Value) raise V8Error {
   let out_eval = Ref(mbt_v8_value_placeholder())
   let out_ns = Ref(mbt_v8_value_placeholder())
@@ -285,6 +286,7 @@ fn Context::eval_esm_start_with_slot(
     entry_js,
     slot_id,
     timeout_ms,
+    persist_mode,
     out_eval,
     out_ns,
     out_err,
@@ -293,6 +295,50 @@ fn Context::eval_esm_start_with_slot(
     raise v8_error_from_status(status, out_err.val)
   }
   ({ raw: out_eval.val, }, { raw: out_ns.val, })
+}
+
+///|
+/// Compile, instantiate, and start evaluating an ECMAScript module graph inside
+/// `self`, returning `(eval_result, namespace_obj)` as `V8Value` handles.
+///
+/// - `eval_result` is V8's module evaluation result (a `Promise` in modern V8;
+///   pair with `Context::perform_microtask_checkpoint`, `V8Value::promise_state`,
+///   and `V8Value::promise_result` to drive and verify settlement).
+/// - `namespace_obj` is the ES module namespace object (use `get_property` to
+///   read `default` or named exports).
+/// - Any entry or resolved module ending in `.ts` / `.mts` / `.cts` is
+///   automatically type-stripped via `unmbt/ts-strip` with 1:1 line numbers.
+/// - When `persist_modules = true` (default), successfully evaluated modules
+///   are committed to this `Context`'s module cache so subsequent dynamic
+///   `import()` calls and later `load_esm` calls share the same module
+///   instances.
+pub fn Context::load_esm(
+  self : Context,
+  entry_specifier : String,
+  entry_source : Bytes,
+  resolve : (String, String) -> (String, Bytes) raise V8Error,
+  timeout_ms? : Int32,
+  persist_modules~ : Bool = true,
+) -> (V8Value, V8Value) raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
+  ensure_esm_resolver()
+  let entry_js = if is_ts_specifier(entry_specifier) {
+    strip_ts_utf8_or_raise(entry_source)
+  } else {
+    entry_source
+  }
+
+  let slot_id = alloc_esm_resolver_slot()
+  esm_resolver_registry[slot_id] = { resolve, }
+  defer esm_resolver_registry.remove(slot_id)
+
+  self.eval_esm_start_with_slot(
+    entry_specifier,
+    entry_js,
+    slot_id,
+    t_ms,
+    persist_mode=if persist_modules { 2 } else { 0 },
+  )
 }
 
 ///|

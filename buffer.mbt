@@ -61,6 +61,22 @@ pub fn V8Buffer::attach_global(
 }
 
 ///|
+/// Wrap this `V8Buffer` as a JS `Uint8Array` `V8Value` inside `ctx` with zero
+/// memory copies (shared `v8::BackingStore`).
+pub fn V8Buffer::to_value(
+  self : V8Buffer,
+  ctx : Context,
+) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_buffer_to_value(ctx.raw, self.raw, out_val, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
 /// Return the current byte length of this buffer (`0` if disposed).
 pub fn V8Buffer::length(self : V8Buffer) -> Int32 {
   mbt_v8_buffer_byte_length(self.raw)

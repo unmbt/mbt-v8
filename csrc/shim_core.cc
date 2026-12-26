@@ -411,6 +411,23 @@ void mbt_v8_isolate_cancel_terminate_execution(void *isolate_handle) {
 }
 
 MOONBIT_FFI_EXPORT
+void mbt_v8_isolate_low_memory_notification(void *isolate_handle) {
+  auto *h = static_cast<MbtIsolateHandle *>(isolate_handle);
+  MbtIsolateCore *core = retain_isolate_core_from_handle(h);
+  if (core == nullptr) {
+    return;
+  }
+  CorePin pin(core, CorePin::AdoptTag{});
+  if (!core->disposed.load(std::memory_order_acquire) &&
+      core->isolate != nullptr) {
+    v8::Isolate *isolate = core->isolate;
+    v8::Locker locker(isolate);
+    v8::Isolate::Scope isolate_scope(isolate);
+    isolate->LowMemoryNotification();
+  }
+}
+
+MOONBIT_FFI_EXPORT
 int32_t mbt_v8_isolate_heap_statistics(
     void *isolate_handle,
     moonbit_bytes_t *out_stats_bytes,

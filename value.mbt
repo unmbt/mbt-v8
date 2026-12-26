@@ -110,6 +110,64 @@ pub fn Context::new_string(
 }
 
 ///|
+/// Create a `V8Value` holding a 32-bit signed integer JS `Number` in this `Context`.
+pub fn Context::new_int32(
+  self : Context,
+  value : Int32,
+) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_new_int32(self.raw, value, out_val, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
+/// Create a new empty JS `Object` (`{}`) in this `Context`.
+pub fn Context::new_object(self : Context) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_new_object(self.raw, out_val, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
+/// Create a new JS `Array` of `length` (default `0`) in this `Context`.
+pub fn Context::new_array(
+  self : Context,
+  length~ : Int32 = 0,
+) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_new_array(self.raw, length, out_val, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
+/// Create a new JS `Uint8Array` copied from `data` in this `Context`.
+/// Respects the Isolate's `max_heap_mb` `ArrayBuffer` ceiling if configured.
+pub fn Context::new_uint8_array(
+  self : Context,
+  data : Bytes,
+) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_new_uint8_array(self.raw, data, out_val, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
 /// Return the kind of this `V8Value` (`Undefined` if already disposed).
 pub fn V8Value::kind(self : V8Value) -> V8ValueKind {
   match mbt_v8_value_type_tag(self.raw) {
@@ -168,6 +226,174 @@ pub fn V8Value::to_double(
     raise v8_error_from_status(status, out_err.val)
   }
   out_num.val
+}
+
+///|
+/// Coerce this `V8Value` to an `Int32` (`Int32Value`) inside `ctx`.
+pub fn V8Value::to_int32(self : V8Value, ctx : Context) -> Int32 raise V8Error {
+  let out_num = Ref(0)
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_to_int32(ctx.raw, self.raw, out_num, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  out_num.val
+}
+
+///|
+/// Read property `key` from this JS `Object` inside `ctx`.
+pub fn V8Value::get_property(
+  self : V8Value,
+  ctx : Context,
+  key : String,
+) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_get_property(
+    ctx.raw,
+    self.raw,
+    key,
+    out_val,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
+/// Set property `key` to `val` on this JS `Object` inside `ctx`.
+pub fn V8Value::set_property(
+  self : V8Value,
+  ctx : Context,
+  key : String,
+  val : V8Value,
+) -> Unit raise V8Error {
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_set_property(
+    ctx.raw,
+    self.raw,
+    key,
+    val.raw,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+}
+
+///|
+/// Delete property `key` from this JS `Object` inside `ctx`, returning whether
+/// the deletion succeeded.
+pub fn V8Value::delete_property(
+  self : V8Value,
+  ctx : Context,
+  key : String,
+) -> Bool raise V8Error {
+  let out_deleted = Ref(0)
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_delete_property(
+    ctx.raw,
+    self.raw,
+    key,
+    out_deleted,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  out_deleted.val != 0
+}
+
+///|
+/// Read element at non-negative integer `index` from this JS `Object`/`Array`.
+pub fn V8Value::get_index(
+  self : V8Value,
+  ctx : Context,
+  index : Int32,
+) -> V8Value raise V8Error {
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_get_index(
+    ctx.raw,
+    self.raw,
+    index,
+    out_val,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
+}
+
+///|
+/// Set element at non-negative integer `index` to `val` on this JS `Object`/`Array`.
+pub fn V8Value::set_index(
+  self : V8Value,
+  ctx : Context,
+  index : Int32,
+  val : V8Value,
+) -> Unit raise V8Error {
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_set_index(
+    ctx.raw,
+    self.raw,
+    index,
+    val.raw,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+}
+
+///|
+/// Return the length of this JS `Array` inside `ctx`.
+/// Raises `InvalidArgument` if `self` is not a JS `Array`.
+pub fn V8Value::array_length(
+  self : V8Value,
+  ctx : Context,
+) -> Int32 raise V8Error {
+  let out_len = Ref(0)
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_array_length(ctx.raw, self.raw, out_len, out_err)
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  out_len.val
+}
+
+///|
+/// Invoke this JS `Function` inside `ctx` with `this` bound to `recv` and
+/// arguments `args`. Optional `timeout_ms` enforces a synchronous watchdog.
+pub fn V8Value::call(
+  self : V8Value,
+  ctx : Context,
+  recv : V8Value,
+  args : Array[V8Value],
+  timeout_ms? : Int32,
+) -> V8Value raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
+  let raw_args : FixedArray[RawValue] = FixedArray::makei(args.length(), i => {
+    args[i].raw
+  })
+  let out_val = Ref(mbt_v8_value_placeholder())
+  let out_err = Ref(b"")
+  let status = mbt_v8_value_call(
+    ctx.raw,
+    self.raw,
+    recv.raw,
+    raw_args,
+    t_ms,
+    out_val,
+    out_err,
+  )
+  if status != 0 {
+    raise v8_error_from_status(status, out_err.val)
+  }
+  { raw: out_val.val, }
 }
 
 ///|
