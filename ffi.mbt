@@ -128,9 +128,8 @@ extern "c" fn mbt_v8_context_register_value_fn(
 ) -> Int32 = "mbt_v8_context_register_value_fn"
 
 ///|
-#borrow(out_isolate, out_context, out_isolate_id, out_context_id)
+#borrow(out_context, out_isolate_id, out_context_id)
 extern "c" fn mbt_v8_host_current_context(
-  out_isolate : Ref[RawIsolate],
   out_context : Ref[RawContext],
   out_isolate_id : Ref[Int32],
   out_context_id : Ref[Int32],

@@ -193,7 +193,7 @@ pub fn Context::set_module_resolver(
   let prev_slot = context_module_resolver_slot.get(self.id)
   context_module_resolver_slot[self.id] = slot_id
   // Track context under isolate so Isolate::dispose() also frees this closure.
-  let iso_id = self.isolate.id
+  let iso_id = self.isolate_id
   context_to_isolate[self.id] = iso_id
   match isolate_context_map.get(iso_id) {
     Some(set) => set[self.id] = ()

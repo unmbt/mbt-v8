@@ -266,18 +266,31 @@ test "adversarial: dynamic import() re-entrant dispose, clear_module_resolver, f
     iso.dispose()
   }
 
-  // 4. C2: Infinite loop in dynamically imported module times out cleanly, evicts poisoned module, and keeps Context reusable
+  // 4. C2 + NEW-L1: Infinite loop in dynamically imported module times out cleanly,
+  // evicts poisoned module AND its outgoing edges so re-import can remap dependencies.
   {
     let iso = @v8.Isolate::new()
     let ctx = @v8.Context::new(iso)
     let poisoned = Ref(true)
+    let dep_calls = Ref(0)
     ctx.set_module_resolver((_ref, spec) => {
       if spec == "./loop.js" {
         if poisoned.val {
           poisoned.val = false
-          ("./loop.js", b"while (true) {} export default 1;")
+          (
+            "./loop.js", b"import { tag } from './dep.js'; while (true) {} export default tag;",
+          )
         } else {
-          ("./loop.js", b"export default 'fixed-after-evict';")
+          (
+            "./loop.js", b"import { tag } from './dep.js'; export default 'fixed:' + tag;",
+          )
+        }
+      } else if spec == "./dep.js" {
+        dep_calls.val += 1
+        if dep_calls.val == 1 {
+          ("./dep_v1.js", b"export const tag = 'v1';")
+        } else {
+          ("./dep_v2.js", b"export const tag = 'v2';")
         }
       } else {
         raise @v8.ModuleError(message="not found", stack="", line=-1, column=-1)
@@ -299,7 +312,7 @@ test "adversarial: dynamic import() re-entrant dispose, clear_module_resolver, f
           _ => fail("expected infinite loop in dynamic import to time out")
         }
     }
-    // Re-importing ./loop.js must re-resolve cleanly (evicted poisoned module) and succeed
+    // Re-importing ./loop.js must re-resolve cleanly (evicted poisoned module AND outgoing edge)
     ignore(
       ctx.eval_js(
         "globalThis.res = ''; import('./loop.js').then(m => { globalThis.res = m.default; });",
@@ -307,7 +320,7 @@ test "adversarial: dynamic import() re-entrant dispose, clear_module_resolver, f
       ),
     )
     ctx.perform_microtask_checkpoint(timeout_ms=1000)
-    assert_eq(ctx.eval_js("globalThis.res"), "fixed-after-evict")
+    assert_eq(ctx.eval_js("globalThis.res"), "fixed:v2")
     ctx.dispose()
     iso.dispose()
   }

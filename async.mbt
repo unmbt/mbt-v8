@@ -173,7 +173,7 @@ async fn Context::run_serialized_async(
     None
   }
   let ctx_id = self.id
-  if !active_isolate_ids.contains(self.isolate.id) {
+  if !active_isolate_ids.contains(self.isolate_id) {
     raise IsolateDisposed(message="Isolate has been disposed")
   }
   if !active_context_ids.contains(ctx_id) {

@@ -150,10 +150,9 @@ int32_t mbt_v8_context_register_value_fn(
   moonbit_bytes_t *out_err
 );
 
-// Borrowed non-owning Context/Isolate view inside an active host callback (eliminates U3 cycles)
+// Borrowed non-owning Context view inside an active host callback (eliminates U3 cycles)
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_host_current_context(
-  void **out_isolate,
   void **out_context,
   int32_t *out_isolate_id,
   int32_t *out_context_id

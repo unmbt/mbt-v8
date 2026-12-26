@@ -124,9 +124,10 @@ void evict_dynamic_module_locked(
       mit->second.Reset();
       ctx_core->dynamic_modules.erase(mit);
     }
+    const std::string ref_prefix = std::to_string(k.size()) + ":" + k + ":";
     for (auto eit = ctx_core->dynamic_resolved_edges.begin();
          eit != ctx_core->dynamic_resolved_edges.end();) {
-      if (eit->second == k) {
+      if (eit->second == k || eit->first.rfind(ref_prefix, 0) == 0) {
         eit = ctx_core->dynamic_resolved_edges.erase(eit);
       } else {
         ++eit;
@@ -1381,14 +1382,14 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
   queue.push_back(entry_resolved_id);
 
   while (!queue.empty()) {
-    v8::HandleScope iter_scope(isolate);
+    v8::EscapableHandleScope iter_scope(isolate);
     if (is_terminated_now() || is_disposed_now()) {
       if (is_terminated_now()) {
         return v8::MaybeLocal<v8::Promise>();
       }
-      return reject_dyn_import_msg(
+      return iter_scope.EscapeMaybe(reject_dyn_import_msg(
           isolate, context, MBT_V8_ERR_ISOLATE_DISPOSED,
-          "Context has been disposed");
+          "Context has been disposed"));
     }
     std::string cur_spec = queue.front();
     queue.pop_front();
@@ -1419,10 +1420,10 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
       if (ctx_core->dynamic_resolved_edges.size() +
               staged.resolved_edges.size() + 1u >
           kMaxDynamicEdges) {
-        return reject_dyn_import_with_error(
+        return iter_scope.EscapeMaybe(reject_dyn_import_with_error(
             isolate, context,
             v8::Exception::RangeError(v8::String::NewFromUtf8Literal(
-                isolate, "Dynamic module edge cache limit exceeded")));
+                isolate, "Dynamic module edge cache limit exceeded"))));
       }
 
       moonbit_bytes_t d_ref =
@@ -1440,9 +1441,9 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
         if (is_terminated_now()) {
           return v8::MaybeLocal<v8::Promise>();
         }
-        return reject_dyn_import_msg(
+        return iter_scope.EscapeMaybe(reject_dyn_import_msg(
             isolate, context, MBT_V8_ERR_ISOLATE_DISPOSED,
-            "Context has been disposed");
+            "Context has been disposed"));
       }
 
       std::string dep_resolved_id;
@@ -1458,18 +1459,18 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
         moonbit_decref(d_reply);
       }
       if (!dep_ok) {
-        return reject_dyn_import_msg(
-            isolate, context, dep_err_code, dep_err_msg);
+        return iter_scope.EscapeMaybe(reject_dyn_import_msg(
+            isolate, context, dep_err_code, dep_err_msg));
       }
 
       staged.resolved_edges[edge_key] = dep_resolved_id;
       if (!has_existing_module(dep_resolved_id)) {
         if (ctx_core->dynamic_modules.size() + staged.modules.size() + 1u >
             kMaxCachedDynamicModules) {
-          return reject_dyn_import_with_error(
+          return iter_scope.EscapeMaybe(reject_dyn_import_with_error(
               isolate, context,
               v8::Exception::RangeError(v8::String::NewFromUtf8Literal(
-                  isolate, "Dynamic module cache limit exceeded")));
+                  isolate, "Dynamic module cache limit exceeded"))));
         }
         v8::Local<v8::Module> dep_mod;
         v8::Local<v8::Value> dep_exc;
@@ -1479,7 +1480,8 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
           if (dep_term) {
             return v8::MaybeLocal<v8::Promise>();
           }
-          return reject_dyn_import_with_error(isolate, context, dep_exc);
+          return iter_scope.EscapeMaybe(
+              reject_dyn_import_with_error(isolate, context, dep_exc));
         }
         auto [d_it, _d_ins] = staged.modules.emplace(
             dep_resolved_id, v8::Global<v8::Module>(isolate, dep_mod));

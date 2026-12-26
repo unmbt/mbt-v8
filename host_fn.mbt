@@ -64,18 +64,19 @@ fn decode_host_args(args_encoded : Bytes) -> Array[String] {
 
 ///|
 fn borrow_current_host_context() -> Context? {
-  let out_iso = Ref(mbt_v8_isolate_placeholder())
   let out_ctx = Ref(mbt_v8_context_placeholder())
   let out_iso_id = Ref(0)
   let out_ctx_id = Ref(0)
-  let status = mbt_v8_host_current_context(
-    out_iso, out_ctx, out_iso_id, out_ctx_id,
-  )
+  let status = mbt_v8_host_current_context(out_ctx, out_iso_id, out_ctx_id)
   if status != 0 {
     return None
   }
-  let iso : Isolate = { raw: out_iso.val, id: out_iso_id.val, }
-  Some({ raw: out_ctx.val, isolate: iso, id: out_ctx_id.val, })
+  Some({
+    raw: out_ctx.val,
+    isolate: None,
+    isolate_id: out_iso_id.val,
+    id: out_ctx_id.val,
+  })
 }
 
 ///|
@@ -274,7 +275,7 @@ fn Context::alloc_host_slot(
 ) -> (Int32, Array[HostFnEntry]) {
   ensure_host_dispatcher()
   let ctx_id = self.id
-  let iso_id = self.isolate.id
+  let iso_id = self.isolate_id
   let slots = match host_registry.get(ctx_id) {
     Some(arr) => arr
     None => {

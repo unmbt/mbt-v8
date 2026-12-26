@@ -55,10 +55,14 @@ struct Isolate {
 }
 
 ///|
-/// A V8 execution context retaining a strong reference to its parent `Isolate`.
+/// A V8 execution context retaining a strong reference to its parent `Isolate`
+/// (or `None` for non-owning borrowed host views, which rely on `MbtContextCore`
+/// retaining `MbtIsolateCore` so deterministic `.dispose()` never pins an extra
+/// borrowed `MbtIsolateHandle`).
 struct Context {
   raw : RawContext
-  isolate : Isolate
+  isolate : Isolate?
+  isolate_id : Int32
   id : Int32
 }
 
@@ -187,7 +191,12 @@ pub fn Context::new(isolate : Isolate) -> Context raise V8Error {
     active_context_ids.remove(ctx_id)
     raise v8_error_from_status(status, out_err.val)
   }
-  { raw: out_ctx.val, isolate, id: ctx_id, }
+  {
+    raw: out_ctx.val,
+    isolate: Some(isolate),
+    isolate_id: isolate.id,
+    id: ctx_id,
+  }
 }
 
 ///|
@@ -204,7 +213,12 @@ pub fn Context::new_realm(self : Context) -> Context raise V8Error {
     active_context_ids.remove(ctx_id)
     raise v8_error_from_status(status, out_err.val)
   }
-  { raw: out_ctx.val, isolate: self.isolate, id: ctx_id, }
+  {
+    raw: out_ctx.val,
+    isolate: self.isolate,
+    isolate_id: self.isolate_id,
+    id: ctx_id,
+  }
 }
 
 ///|

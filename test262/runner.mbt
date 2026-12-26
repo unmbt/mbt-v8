@@ -193,7 +193,7 @@ let host_shim_js : String =
   #|  const _detachAB = globalThis.__mbt_detach_ab;
   #|  const _createRealm = globalThis.__mbt_create_realm;
   #|  const _String = String;
-  #|  const _startsWith = String.prototype.startsWith;
+  #|  const _startsWith = Function.prototype.call.bind(String.prototype.startsWith);
   #|  const _defineProperty = Object.defineProperty;
   #|  delete globalThis.__mbt_eval_script;
   #|  delete globalThis.__mbt_detach_ab;
@@ -210,7 +210,7 @@ let host_shim_js : String =
   #|  });
   #|  globalThis.print = function(msg) {
   #|    const text = _String(msg);
-  #|    if (_startsWith.call(text, "Test262:AsyncTestFailure:")) {
+  #|    if (_startsWith(text, "Test262:AsyncTestFailure:")) {
   #|      if (!state.failure) state.failure = text;
   #|    } else if (text === "Test262:AsyncTestComplete") {
   #|      state.done = true;
@@ -289,7 +289,10 @@ fn check_async_output(ctx : @v8.Context, timeout_ms : Int32) -> String? {
 ///|
 fn is_within_root(root : String, candidate : String) -> Bool {
   if root.length() == 0 || root == "." {
-    return !candidate.has_prefix("..") && !candidate.has_prefix("/")
+    let is_win_drive = candidate.length() >= 2 && candidate[1] == ':'
+    return !candidate.has_prefix("..") &&
+      !candidate.has_prefix("/") &&
+      !is_win_drive
   }
   let norm_root = normalize_path(root)
   let norm_cand = normalize_path(candidate)

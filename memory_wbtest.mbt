@@ -290,4 +290,25 @@ test "H1 + M2 + M3: module resolver cleanup after failed register_fn, new_realm 
   assert_eq(mbt_v8_live_values(), base_val)
   assert_eq(esm_resolver_registry.length(), base_esm)
   assert_eq(context_module_resolver_slot.length(), base_mod_map)
+
+  // M2-P2: new_realm() called on a borrowed Context inside register_value_fn must
+  // NOT pin a separate borrowed MbtIsolateHandle after deterministic .dispose().
+  let saved : Array[Context] = []
+  let iso_m2 = Isolate::new()
+  let parent_m2 = Context::new(iso_m2)
+  parent_m2.register_value_fn("mkRealm", (inner_ctx, _args) => {
+    let child = inner_ctx.new_realm()
+    saved.push(child)
+    child.global_object()
+  })
+  assert_eq(parent_m2.eval_js("typeof mkRealm()"), "object")
+  for c in saved {
+    c.dispose()
+  }
+  parent_m2.dispose()
+  iso_m2.dispose()
+  // `saved` is still alive in scope; live isolates & contexts must already be 0!
+  assert_eq(mbt_v8_live_isolates(), base_iso)
+  assert_eq(mbt_v8_live_contexts(), base_ctx)
+  ignore(saved)
 }

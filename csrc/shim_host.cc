@@ -436,7 +436,6 @@ int32_t mbt_v8_context_register_value_fn(
 
 MOONBIT_FFI_EXPORT
 int32_t mbt_v8_host_current_context(
-    void **out_isolate,
     void **out_context,
     int32_t *out_isolate_id,
     int32_t *out_context_id) {
@@ -448,13 +447,6 @@ int32_t mbt_v8_host_current_context(
   MbtContextCore *ctx_core = frame->ctx_core;
   MbtIsolateCore *iso_core = ctx_core->iso_core;
 
-  iso_core->retain();
-  auto *iso_h = static_cast<MbtIsolateHandle *>(
-      moonbit_make_external_object(mbt_isolate_finalizer, sizeof(MbtIsolateHandle)));
-  iso_h->core = iso_core;
-  iso_h->is_owner = false;
-  iso_h->released = false;
-
   ctx_core->retain();
   auto *ctx_h = static_cast<MbtContextHandle *>(
       moonbit_make_external_object(mbt_context_finalizer, sizeof(MbtContextHandle)));
@@ -462,7 +454,6 @@ int32_t mbt_v8_host_current_context(
   ctx_h->is_owner = false;
   ctx_h->released = false;
 
-  replace_obj_ref(out_isolate, iso_h);
   replace_obj_ref(out_context, ctx_h);
   if (out_isolate_id != nullptr) {
     *out_isolate_id = iso_core->isolate_id;
