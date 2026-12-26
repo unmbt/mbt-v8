@@ -1,0 +1,13 @@
+import {
+  "unmbt/v8_builder" @builder,
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"
+
+options(
+  "allow-experimental-packages": true,
+)

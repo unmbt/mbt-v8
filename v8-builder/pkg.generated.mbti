@@ -1,0 +1,139 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/v8_builder"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub async fn apply_v8_patches(String, BuildConfig) -> Array[PatchOutcome]
+
+pub fn default_resolved_flags() -> ResolvedFlags
+
+pub let default_v8_version : String
+
+pub fn derive_abi_defines(ResolvedFlags) -> Array[String]
+
+pub async fn detect_host_target() -> Target
+
+pub async fn detect_installed_win_sdk() -> String?
+
+pub fn is_host_rust_dir(String) -> Bool
+
+pub fn is_object_member(String) -> Bool
+
+pub fn is_target_rlib_filename(String) -> Bool
+
+pub fn join_path(String, String) -> String
+
+pub fn ntddi_for_win_sdk(String) -> String
+
+pub fn parse_gn_list_bool(String, String) -> Bool?
+
+pub fn patch_linux_no_crel_content(String) -> (String, PatchStatus, String)
+
+pub fn patch_win_ntddi_version_content(String, String) -> (String, PatchStatus, String)
+
+pub fn patch_win_sdk_version_content(String, String) -> (String, PatchStatus, String)
+
+pub fn pick_latest_win_sdk(Array[String]) -> String?
+
+pub fn render_build_meta(BuildConfig, ResolvedFlags, String) -> String
+
+pub fn render_gclient_spec() -> String
+
+pub fn render_gn_args(Target) -> String
+
+pub fn render_smoke_cpp() -> String
+
+pub fn render_win_rust_compat_cpp() -> String
+
+pub fn resolve_flags_from_gn_list(String) -> ResolvedFlags
+
+pub fn resolve_target(String) -> Target?
+
+pub async fn run_all(BuildConfig) -> String
+
+pub async fn sha256_file(String) -> String
+
+pub fn sha256_hex(Bytes) -> String
+
+pub async fn step_compile(BuildConfig) -> Unit
+
+pub async fn step_fetch(BuildConfig) -> Unit
+
+pub async fn step_gen(BuildConfig) -> Unit
+
+pub async fn step_package(BuildConfig) -> String
+
+pub async fn step_patch(BuildConfig) -> Unit
+
+pub async fn step_smoke(Target, String, dry_run? : Bool) -> Unit
+
+pub fn to_lower_ascii(String) -> String
+
+pub fn verify_gn_args_list(String) -> Array[String]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub struct BuildConfig {
+  version : String
+  target : Target
+  work_dir : String
+  out_dir : String
+  depot_tools_dir : String?
+  win_sdk_version : String?
+  jobs : Int32?
+  dry_run : Bool
+}
+pub fn BuildConfig::archive_name(Self) -> String
+pub fn BuildConfig::new(Target, version? : String, work_dir? : String, out_dir? : String, depot_tools_dir? : String?, win_sdk_version? : String?, jobs? : Int32?, dry_run? : Bool) -> Self
+pub fn BuildConfig::stage_dir_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub struct PatchOutcome {
+  name : String
+  file : String
+  status : PatchStatus
+  detail : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PatchStatus {
+  Applied
+  AlreadyApplied
+  NotApplicable
+  MissingTarget
+}
+
+#derive(Eq, @debug.Debug)
+pub struct ResolvedFlags {
+  use_custom_libcxx : Bool
+  v8_monolithic : Bool
+  v8_use_external_startup_data : Bool
+  v8_enable_pointer_compression : Bool
+  v8_enable_pointer_compression_shared_cage : Bool
+  v8_enable_31bit_smis_on_64bit_arch : Bool
+  v8_enable_sandbox : Bool
+  v8_enable_i18n_support : Bool
+  icu_use_data_file : Bool
+  enable_rust : Bool
+  v8_enable_temporal_support : Bool
+  v8_enable_webassembly : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub struct Target {
+  id : String
+  gn_os : String
+  gn_cpu : String
+  lib_name : String
+  archive_ext : String
+  is_windows : Bool
+}
+
+// Type aliases
+
+// Traits
