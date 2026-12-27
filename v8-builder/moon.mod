@@ -21,5 +21,5 @@ supported_targets = "native"
 source = "."
 
 import {
-  "unmbt/cac@0.1.1",
+  "unmbt/cac@0.1.2",
 }

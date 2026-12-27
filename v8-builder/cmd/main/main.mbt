@@ -109,12 +109,6 @@ fn build_builder_cli() -> @cac.CAC {
 }
 
 ///|
-/// Package-level singleton CLI parser: avoids creating transient `CAC <-> Command`
-/// reference cycles in `unmbt/cac@0.1.1` on every `parse_builder_cli` call under
-/// Linux LeakSanitizer.
-let builder_cli_app : @cac.CAC = build_builder_cli()
-
-///|
 fn last_string(ctx : @cac.Context, key : String) -> String? {
   let vals = ctx.strings(key)
   if vals.is_empty() {
@@ -138,12 +132,9 @@ fn last_bool(ctx : @cac.Context, key : String) -> Bool {
 
 ///|
 fn parse_builder_cli(argv : Array[String]) -> BuilderCliAction raise {
-  let cli = builder_cli_app
+  let cli = build_builder_cli()
   if argv.is_empty() || argv[0] == "help" {
-    match cli.parse(argv=["--help"], run=false) {
-      Help(text) | Version(text) => return ShowHelp(text)
-      Matched(_) => return ShowHelp(cli.render_help())
-    }
+    return ShowHelp(cli.render_help())
   }
   match cli.parse(argv~, run=false) {
     Help(text) => ShowHelp(text)
