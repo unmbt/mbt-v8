@@ -12,9 +12,10 @@ High-performance V8 JavaScript engine bindings for MoonBit Native—built with a
 - **Safe Dual-GC Lifecycle & Sandbox Hardening**: Atomically reference-counted `MbtIsolate` wrappers, slot-based host callbacks, per-eval `timeout_ms` watchdog termination, `max_heap_mb` heap + `ArrayBuffer` limits, and verified 3-OS ASan + Linux LSan (0 leaks).
 - **First-Class TypeScript, ESM, Bytecode & Binary Interop**:
   - Built-in `.ts` execution via pure MoonBit [`ts-strip`](https://github.com/unmbt/ts-strip) with 1:1 line-number stack alignment.
-  - Full ES Modules: static `import`/`export`, **dynamic `import()`**, `import.meta.url`, top-level `await`, and `moonbitlang/core/async` Promise/Timer event loop.
-  - Cross-realm `Context::new_realm()` / `Context::global_object()`, safe `Context::detach_array_buffer()`, UTF-16 direct string fast-path, and zero-copy `V8Buffer` (`std::shared_ptr<v8::BackingStore>`).
-  - V8 **Code Cache** (`kEagerCompile` sourceless execution) and V8 **Heap Snapshots** for millisecond cold starts.
+  - Full ES Modules: static `import`/`export`, **dynamic `import()`**, `import.meta.url`, top-level `await`, `Context::load_esm()` / `load_esm_with_cache()` returning module namespaces with unified static+dynamic singleton module caching, and `moonbitlang/core/async` Promise/Timer event loop.
+  - **Embedded Server / SSR Runtime Primitives**: direct `V8Value` object/array/function manipulation (`new_object`, `new_array`, `new_int32`, `new_uint8_array`, `new_value_fn`, `get_property`/`set_property`/`delete_property`, `get_index`/`set_index`, `V8Value::call` with `this` binding and `timeout_ms`), custom microtask-pump `Promise` inspection (`PromiseState`, `promise_state`, `promise_result`, `promise_reason`), and explicit GC pressure control (`Isolate::low_memory_notification`).
+  - Cross-realm `Context::new_realm()` / `Context::global_object()`, safe `Context::detach_array_buffer()`, UTF-16 direct string fast-path, and zero-copy `V8Buffer` (`std::shared_ptr<v8::BackingStore>` + `V8Buffer::to_value()`).
+  - V8 **Script & ESM Module Code Cache** (`compile_code_cache` / `compile_module_code_cache` + `load_esm_with_cache`) and V8 **Heap Snapshots** for millisecond cold starts.
 
 ## Platform Support
 
@@ -40,13 +41,22 @@ moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer
 moon test --target native
 ```
 
-For multi-package workspaces (e.g. local `moon.work` member `../mbt-v8` consumed by `packages/my-app/moon.pkg`):
+For multi-package `moon.work` workspaces, `fetch_v8.mbtx --consumer` automatically walks up to the enclosing `moon.work` and detects either a local `mbt-v8` member or workspace-root `.mooncakes/unmbt/v8`. You can run it either from the workspace root with `--target-pkg` or directly inside a nested package directory:
 
 ```bash
-moonx ../mbt-v8/scripts/fetch_v8.mbtx --consumer --pkg-dir ../mbt-v8 --target-pkg packages/my-app/moon.pkg
+# From workspace root:
+moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer --target-pkg packages/my-app/moon.pkg
+
+# Or from inside packages/my-app/ (auto-detects workspace-root .mooncakes/unmbt/v8 and patches ./moon.pkg):
+moonx ../../.mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer
 ```
 
 Pass `--print-link-json` to inspect the resolved `cc`, `stub-cc`, `stub-cc-flags`, and `cc-link-flags` for custom build scripts.
+
+> **Important Notes for Downstream Libraries & Multi-Package Workspaces**:
+> - **Do not commit machine-local paths patched by `--consumer`**: `--consumer` writes platform-specific `cc` and canonical absolute library paths into your target `moon.pkg`. Run `--consumer` dynamically in CI / local setup and keep shared library `moon.pkg` files free of machine-local paths before committing.
+> - **Transitive CLI dependency**: `unmbt/v8` bundles its standalone `cmd/main` CLI, so `moon.mod` depends on `unmbt/cac@0.1.2`.
+> - **`load_esm(..., persist_modules=true)` & Top-Level `await`**: To prevent cache poisoning, only module graphs that settle synchronously without error are published into the Context's unified static+dynamic module cache; entry modules with pending top-level `await` are not auto-cached.
 
 ### Standalone `mbt-v8` Repository Development
 
@@ -127,6 +137,37 @@ println(fast_ctx.eval_js("APP_VERSION")) // 1.0.0
 fast_isolate.dispose()
 ```
 
+### 5. Embedded Runtime / SSR: ESM Namespace, `V8Value::call`, `Promise` Pump & Module Code Cache
+
+```moonbit
+// Precompile an ESM module code cache once (e.g. during server startup)
+let entry_src = b"export default { async fetch(req) { return 'ok:' + req.url; } };"
+let mod_cache = isolate.compile_module_code_cache("entry.mjs", entry_src)
+
+// Load into a worker Context with unified static+dynamic module caching
+let (eval_p, ns) = ctx.load_esm_with_cache(
+  "entry.mjs",
+  entry_src,
+  entry_code_cache=mod_cache,
+  (_ref, spec) => { raise @v8.V8Error::ModuleError(message="missing \{spec}", stack="", line=-1, column=-1) },
+  timeout_ms=500,
+)
+ctx.perform_microtask_checkpoint(timeout_ms=500)
+let def_obj = ns.get_property(ctx, "default")
+let fetch_fn = def_obj.get_property(ctx, "fetch")
+
+// Pass structured objects / private host callbacks without touching globalThis
+let req = ctx.new_object()
+req.set_property(ctx, "url", ctx.new_string("/home"))
+let resp_p = fetch_fn.call(ctx, def_obj, [req], timeout_ms=500)
+ctx.perform_microtask_checkpoint(timeout_ms=500)
+if resp_p.promise_state(ctx) is Fulfilled {
+  let out = resp_p.promise_result(ctx)
+  println(out.to_string(ctx)) // ok:/home
+  out.dispose()
+}
+```
+
 ## Architecture
 
 ```text
@@ -169,7 +210,7 @@ Three active MoonBit Native JavaScript engine bindings exist with distinct desig
 | :--- | :--- | :--- | :--- |
 | **Underlying Engine** | **V8 `15.9.128.73`** (full JIT: Ignition / Sparkplug / Maglev / TurboFan) | **QuickJS** (pure interpreter, no JIT) | **V8** via `rusty_v8` (full JIT) |
 | **FFI & Toolchain** | Direct thin C++20 shim + prebuilt `libv8_monolith` (**zero Rust, zero Node.js**) | Vendored QuickJS C source compiled by MoonBit `native-stub` (**zero download**) | MoonBit -> C FFI -> Rust C ABI bridge -> `rusty_v8` (Cargo/Rust for source builds; Node `.mjs` consumer setup) |
-| **Binary Size & Setup** | Prebuilt static lib (~29–62 MB), 1-step `moonx scripts/fetch_v8.mbtx --configure` | Tiny footprint (<1 MB), works immediately after `moon add` | Large (Rust/V8 bridge download or Cargo build via `setup-consumer.mjs` / `just bootstrap`) |
+| **Binary Size & Setup** | Prebuilt static lib (~29–62 MB), 1-step `moonx ...fetch_v8.mbtx --consumer` (or `--configure` for repo dev) | Tiny footprint (<1 MB), works immediately after `moon add` | Large (Rust/V8 bridge download or Cargo build via `setup-consumer.mjs` / `just bootstrap`) |
 | **Standards & Built-ins** | ES2025/2026 + **embedded ICU `Intl`** (no `icudtl.dat`) + **`Temporal`** + **`WebAssembly`** + static/dynamic `import()` + `import.meta.url` + cross-realm (`new_realm`) | Core ES2023/2024 + ESM loader (no built-in ICU `Intl`, `Temporal`, or `WebAssembly`; Atomics off on Windows) | Modern V8 ES standards + `eval_module_*` + preloaded dynamic `import()` |
 | **TC39 Test262** | **97.19%** full suite (`52,591 / 54,111`, vs official V8 `d8` `97.65%`) | Bundled Test262 runner (QuickJS spec coverage) | No bundled Test262 conformance runner |
 | **TypeScript Support** | **Built-in** pure MoonBit `unmbt/ts-strip` (`eval_ts`, `.ts` ESM, 1:1 line-number alignment) | Not built-in | Not built-in |

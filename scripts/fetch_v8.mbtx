@@ -1483,9 +1483,11 @@ fn is_abs_path(p : String) -> Bool {
 }
 
 ///|
-/// Scan `moon.work` (walking up parent directories) for any workspace member
-/// containing `v8_shim_entry.cc`, supporting both single-line and multi-line
-/// `members = [...]` arrays.
+/// Scan the enclosing `moon.work` (walking up parent directories) for either:
+/// 1. A local workspace member containing `v8_shim_entry.cc` (takes precedence,
+///    matching `moon`'s workspace resolution order), or
+/// 2. `<workspace_root>/.mooncakes/unmbt/v8` (where `moon` installs registry
+///    dependencies for all workspace members).
 async fn find_v8_in_moon_work() -> String? {
   let mut prefix = "."
   for _depth in 0..<8 {
@@ -1505,8 +1507,34 @@ async fn find_v8_in_moon_work() -> String? {
           }
         }
       }
+      // Check workspace-root `.mooncakes/unmbt/v8` before stopping.
+      let work_mooncake = join_path(prefix, ".mooncakes/unmbt/v8")
+      if @fs.exists(join_path(work_mooncake, "v8_shim_entry.cc")) {
+        return Some(normalize_slash_path(work_mooncake))
+      }
       // Stop walking once the enclosing workspace's moon.work is inspected.
       return None
+    }
+    let next_prefix = if prefix == "." { ".." } else { prefix + "/.." }
+    let cur_real = canonical_dir(prefix)
+    let next_real = canonical_dir(next_prefix)
+    if cur_real == next_real {
+      break
+    }
+    prefix = next_prefix
+  }
+  None
+}
+
+///|
+/// Walk up parent directories looking for `.mooncakes/unmbt/v8` (handles nested
+/// packages inside a multi-package module or workspace without `moon.work`).
+async fn find_v8_in_parent_mooncakes() -> String? {
+  let mut prefix = "."
+  for _depth in 0..<8 {
+    let mooncake_dir = join_path(prefix, ".mooncakes/unmbt/v8")
+    if @fs.exists(join_path(mooncake_dir, "v8_shim_entry.cc")) {
+      return Some(normalize_slash_path(mooncake_dir))
     }
     let next_prefix = if prefix == "." { ".." } else { prefix + "/.." }
     let cur_real = canonical_dir(prefix)
@@ -1533,20 +1561,19 @@ async fn detect_v8_pkg_dir(consumer : Bool) -> String {
   if !consumer {
     return "."
   }
-  // Prefer local workspace member in moon.work over .mooncakes (matches moon's
-  // workspace resolution precedence).
-  if find_v8_in_moon_work() is Some(member_dir) {
-    return member_dir
+  // Prefer enclosing moon.work member or workspace-root .mooncakes/unmbt/v8
+  // (matches moon's workspace resolution precedence).
+  if find_v8_in_moon_work() is Some(found_dir) {
+    return found_dir
   }
-  let mooncake_dir = ".mooncakes/unmbt/v8"
-  if @fs.exists(join_path(mooncake_dir, "v8_shim_entry.cc")) {
+  if find_v8_in_parent_mooncakes() is Some(mooncake_dir) {
     return mooncake_dir
   }
   if @fs.exists("v8_shim_entry.cc") {
     return "."
   }
   fail(
-    "Could not locate unmbt/v8 package directory (checked moon.work and .mooncakes/unmbt/v8). Pass --pkg-dir <path> explicitly.",
+    "Could not locate unmbt/v8 package directory (checked enclosing moon.work members and .mooncakes/unmbt/v8). Pass --pkg-dir <path> explicitly.",
   )
 }
 

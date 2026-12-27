@@ -250,6 +250,45 @@ fn main {
     fail("Expected fetch_v8.mbtx to reject unknown CLI flag!")
   }
 
+  // Verify nested workspace sub-package auto-detects workspace-root
+  // `.mooncakes/unmbt/v8` (as in multi-package `moon.work` repos like ciallo)
+  // without passing `--pkg-dir`.
+  let ws_dir = "_build/consumer-ws-mooncakes"
+  @fs.remove(ws_dir, recursive=true, allow_missing=true)
+  let ws_subpkg = ws_dir + "/packages/ssr-v8"
+  let ws_mooncake_v8 = ws_dir + "/.mooncakes/unmbt/v8"
+  @fs.mkdir(ws_subpkg, recursive=true, allow_existing=true)
+  @fs.mkdir(ws_mooncake_v8, recursive=true, allow_existing=true)
+  defer @async.protect_from_cancel(() => {
+    try @fs.remove(ws_dir, recursive=true, allow_missing=true) catch {
+      _ => ()
+    }
+  })
+  @fs.write_text(
+    ws_dir + "/moon.work",
+    "members = [\n  \"./packages/ssr-v8\",\n]\n",
+  )
+  @fs.write_text(ws_mooncake_v8 + "/v8_shim_entry.cc", "// marker\n")
+  let ws_dry = @process.run(
+    "moonx",
+    [fetch_script, "--consumer", "--dry-run"],
+    cwd=ws_subpkg,
+    stdout=Collect,
+    stderr=Inherit,
+  )
+  if ws_dry.exit_code != 0 {
+    fail(
+      "Nested workspace --consumer --dry-run failed to auto-detect workspace-root .mooncakes/unmbt/v8 (exit \{ws_dry.exit_code})",
+    )
+  }
+  let expected_ws_v8 = normalize_path(@fs.realpath(ws_mooncake_v8))
+  let ws_dry_out = ws_dry.stdout_text()
+  if !ws_dry_out.contains("pkg_dir: " + expected_ws_v8) {
+    fail(
+      "Expected nested workspace auto-detection to resolve pkg_dir to \{expected_ws_v8}, got:\n\{ws_dry_out}",
+    )
+  }
+
   println("[test_consumer] Running moon test --target native (Debug) in \{consumer_dir} ...")
   let test_res = @process.run(
     "moon",

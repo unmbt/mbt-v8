@@ -12,9 +12,10 @@
 - **双 GC 安全生命周期与沙箱加固**：原子引用计数 `MbtIsolate` + Slot ID 宿主回调分发，支持单次求值 `timeout_ms` 看门狗强杀、`max_heap_mb` 堆与 `ArrayBuffer` 内存上限，通过三平台 ASan 与 Linux LSan（0 泄漏）门禁。
 - **原生集成 TypeScript、ESM、字节码与零拷贝互操作**：
   - 集成纯 MoonBit [`ts-strip`](https://github.com/unmbt/ts-strip)，支持直接执行 `.ts` 且报错行号精确 1:1 对齐。
-  - 完整 ES 模块支持：静态 `import`/`export`、**动态 `import()`**、`import.meta.url`、Top-Level `await` 与 `moonbitlang/core/async` 异步事件循环。
-  - 支持跨 Realm（`Context::new_realm()` / `Context::global_object()`）、安全 `Context::detach_array_buffer()`、UTF-16 零转码快路径与零拷贝 `V8Buffer`（`std::shared_ptr<v8::BackingStore>`）。
-  - 支持 V8 **Code Cache**（`kEagerCompile` 脱源码运行）与 V8 **Heap Snapshot** 堆快照毫秒级冷启动。
+  - 完整 ES 模块支持：静态 `import`/`export`、**动态 `import()`**、`import.meta.url`、Top-Level `await`、`Context::load_esm()` / `load_esm_with_cache()`（返回模块命名空间并打通静态/动态单例模块缓存）与 `moonbitlang/core/async` 异步事件循环。
+  - **嵌入式服务端 / SSR 运行时原语**：直接构造与操作 JS 对象/数组/二进制/函数（`new_object`、`new_array`、`new_int32`、`new_uint8_array`、`new_value_fn`、`get_property`/`set_property`/`delete_property`、`get_index`/`set_index`、保留 `this` 与 `timeout_ms` 看门狗的 `V8Value::call`）、自定义微任务泵 `Promise` 检查与解包（`PromiseState`、`promise_state`、`promise_result`、`promise_reason`）以及显式低内存回收提示（`Isolate::low_memory_notification`）。
+  - 支持跨 Realm（`Context::new_realm()` / `Context::global_object()`）、安全 `Context::detach_array_buffer()`、UTF-16 零转码快路径与零拷贝 `V8Buffer`（`std::shared_ptr<v8::BackingStore>` + `V8Buffer::to_value()`）。
+  - 支持 V8 **脚本与 ESM 模块级 Code Cache**（`compile_code_cache` / `compile_module_code_cache` + `load_esm_with_cache`）与 V8 **Heap Snapshot** 堆快照毫秒级冷启动。
 
 ## 平台支持
 
@@ -40,13 +41,22 @@ moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer
 moon test --target native
 ```
 
-对于多包工作区（例如 `moon.work` 本地成员 `../mbt-v8` 供 `packages/my-app/moon.pkg` 消费）：
+对于多包 `moon.work` 工作区，`fetch_v8.mbtx --consumer` 会自动向上查找所在 `moon.work`，优先定位本地 `mbt-v8` 成员，其次自动定位工作区根 `.mooncakes/unmbt/v8`。既可在工作区根目录配合 `--target-pkg` 执行，也可直接在嵌套子包目录免 `--pkg-dir` 执行：
 
 ```bash
-moonx ../mbt-v8/scripts/fetch_v8.mbtx --consumer --pkg-dir ../mbt-v8 --target-pkg packages/my-app/moon.pkg
+# 在工作区根目录执行：
+moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer --target-pkg packages/my-app/moon.pkg
+
+# 或直接在 packages/my-app/ 目录执行（自动探测工作区根 .mooncakes/unmbt/v8 并更新 ./moon.pkg）：
+moonx ../../.mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer
 ```
 
 可附加 `--print-link-json` 在标准输出仅打印纯 JSON 格式的 `cc`、`stub-cc`、`stub-cc-flags` 与 `cc-link-flags` 供自定义构建脚本消费。
+
+> **下游库与多包工作区接入注意事项**：
+> - **切勿将 `--consumer` 写入的本机绝对路径提交到 Git**：`--consumer` 会把当前 OS 的 `cc` 与本机规范化绝对路径写入目标 `moon.pkg`；在 CI 或本机环境按平台动态运行 `--consumer`，提交共享库源码前请保持仓库内 `moon.pkg` 干净。
+> - **传递依赖提示**：因 `unmbt/v8` 内置独立 CLI（`cmd/main`），`moon.mod` 依赖 `unmbt/cac@0.1.2`。
+> - **`load_esm(..., persist_modules=true)` 与顶层 `await`**：为防止未决/失败模块污染持久缓存，仅当模块图同步 settled 且无报错时才会发布到 Context 的统一静/动态模块缓存；含未决顶层 `await` 的入口模块不会自动写入持久缓存。
 
 ### 独立开发 `mbt-v8` 仓库
 
@@ -129,6 +139,37 @@ println(fast_ctx.eval_js("APP_VERSION")) // 1.0.0
 fast_isolate.dispose()
 ```
 
+### 5. 嵌入式服务端 / SSR：ESM 命名空间、`V8Value::call`、`Promise` 泵与模块 Code Cache
+
+```moonbit
+// 服务启动期预编译一次 ESM 模块 Code Cache
+let entry_src = b"export default { async fetch(req) { return 'ok:' + req.url; } };"
+let mod_cache = isolate.compile_module_code_cache("entry.mjs", entry_src)
+
+// 在 Worker Context 中加载并共享统一静/动态模块缓存
+let (eval_p, ns) = ctx.load_esm_with_cache(
+  "entry.mjs",
+  entry_src,
+  entry_code_cache=mod_cache,
+  (_ref, spec) => { raise @v8.V8Error::ModuleError(message="missing \{spec}", stack="", line=-1, column=-1) },
+  timeout_ms=500,
+)
+ctx.perform_microtask_checkpoint(timeout_ms=500)
+let def_obj = ns.get_property(ctx, "default")
+let fetch_fn = def_obj.get_property(ctx, "fetch")
+
+// 直接传递结构化对象或私有宿主函数（不污染 globalThis）
+let req = ctx.new_object()
+req.set_property(ctx, "url", ctx.new_string("/home"))
+let resp_p = fetch_fn.call(ctx, def_obj, [req], timeout_ms=500)
+ctx.perform_microtask_checkpoint(timeout_ms=500)
+if resp_p.promise_state(ctx) is Fulfilled {
+  let out = resp_p.promise_result(ctx)
+  println(out.to_string(ctx)) // ok:/home
+  out.dispose()
+}
+```
+
 ## 架构总览
 
 ```text
@@ -171,7 +212,7 @@ moonx scripts/run_asan.mbtx
 | :--- | :--- | :--- | :--- |
 | **底层引擎** | **V8 `15.9.128.73`**（完整 JIT：Ignition / Sparkplug / Maglev / TurboFan） | **QuickJS**（纯解释器，无 JIT） | **V8**（经由 `rusty_v8`，完整 JIT） |
 | **桥接架构与工具链** | 薄 C++20 Shim + 预编译 `libv8_monolith`（**零 Rust、零 Node.js 依赖**） | 直接内嵌 QuickJS C 源码经 `native-stub` 编译（**零外部下载**） | MoonBit -> C FFI -> Rust C ABI 桥接层 -> `rusty_v8`（源码/本地构建需 Rust 工具链，消费端用 Node `.mjs` 脚本配置） |
-| **体积与接入成本** | 预编译静态库（~29–62 MB），一条 `moonx scripts/fetch_v8.mbtx --configure` 完成接入 | 极致轻量（<1 MB），`moon add` 后直接编译，无需额外拉取产物 | 产物较大，需下载桥接库或通过 `setup-consumer.mjs` / `just bootstrap` 构建 |
+| **体积与接入成本** | 预编译静态库（~29–62 MB），一条 `moonx ...fetch_v8.mbtx --consumer`（本仓开发 `--configure`）完成接入 | 极致轻量（<1 MB），`moon add` 后直接编译，无需额外拉取产物 | 产物较大，需下载桥接库或通过 `setup-consumer.mjs` / `just bootstrap` 构建 |
 | **语言与 Web 标准** | ES2025/2026 + **内嵌 ICU `Intl`**（无外部 `icudtl.dat`）+ **`Temporal`** + **`WebAssembly`** + 静态/动态 `import()` + `import.meta.url` + 跨 Realm（`new_realm`） | 核心 ES2023/2024 + ESM 加载器（不含内嵌 ICU `Intl`、`Temporal`、`WebAssembly`；Windows 下关闭 Atomics） | 现代 V8 ES 标准 + `eval_module_*` + 预加载动态 `import()` |
 | **TC39 Test262 验证** | 全量实测 **97.19%**（`52,591 / 54,111`，V8 官方 `d8` 为 `97.65%`） | 内置 Test262 Runner（QuickJS 规范覆盖） | 无内置 Test262 一致性套件 |
 | **TypeScript 支持** | **内置**纯 MoonBit `unmbt/ts-strip`（`eval_ts`、`.ts` ESM、报错行号 1:1 对齐） | 未内置 | 未内置 |

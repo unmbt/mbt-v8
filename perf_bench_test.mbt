@@ -92,6 +92,108 @@ test "bench: cold Isolate source compile vs Code Cache execution" (b : @bench.T)
 }
 
 ///|
+/// Build a ~1 MB ESM module bundle simulating a production SSR framework chunk
+/// to benchmark cold-Isolate `load_esm` (source) vs `load_esm_with_cache`.
+fn make_heavy_esm_bundle() -> Bytes {
+  let sb = StringBuilder(capacity=1_100_000)
+  sb.write_string("const COMPONENTS = Object.create(null);\n")
+  for i in 0..<4500 {
+    sb.write_string(
+      "function render_section_\{i}(props) { const h = ((props.id * 31 + \{i}) ^ (props.depth << 2)) | 0; return `<section data-k=\"sec_\{i}\" data-h=\"${h}\">${props.title}</section>`; }\n",
+    )
+    sb.write_string("COMPONENTS['sec_\{i}'] = render_section_\{i};\n")
+  }
+  sb.write_string(
+    "export default { render(id, title) { return COMPONENTS['sec_4499']({ id, depth: 2, title }); } };\n",
+  )
+  @utf8.encode(sb.to_string())
+}
+
+///|
+test "bench: cold Isolate ESM load from source vs Module Code Cache (~1 MB bundle)" (
+  b : @bench.T,
+) {
+  let esm_src = make_heavy_esm_bundle()
+  let esm_cache = try! @v8.Isolate::with_new(iso => {
+    iso.compile_module_code_cache("ssr-entry.mjs", esm_src, eager=true)
+  })
+  let no_dep = (_ref : String, spec : String) => {
+    raise @v8.V8Error::ModuleError(
+      message="unexpected dep: \{spec}",
+      stack="",
+      line=-1,
+      column=-1,
+    )
+  }
+  let no_dep_cached = (_ref : String, spec : String) => {
+    raise @v8.V8Error::ModuleError(
+      message="unexpected dep: \{spec}",
+      stack="",
+      line=-1,
+      column=-1,
+    )
+  }
+
+  b.bench(name="cold_isolate_esm_source_1mb", count=5U, () => {
+    let iso = try! @v8.Isolate::new()
+    let ctx = try! @v8.Context::new(iso)
+    let (ev, ns) = try! ctx.load_esm(
+      "ssr-entry.mjs",
+      esm_src,
+      no_dep,
+      persist_modules=false,
+    )
+    try! ctx.perform_microtask_checkpoint()
+    let def_obj = try! ns.get_property(ctx, "default")
+    let render_fn = try! def_obj.get_property(ctx, "render")
+    let id_v = try! ctx.new_int32(7)
+    let title_v = try! ctx.new_string("ciallo")
+    let out_v = try! render_fn.call(ctx, def_obj, [id_v, title_v])
+    let html = try! out_v.to_string(ctx)
+    b.keep(html)
+    out_v.dispose()
+    title_v.dispose()
+    id_v.dispose()
+    render_fn.dispose()
+    def_obj.dispose()
+    ev.dispose()
+    ns.dispose()
+    ctx.dispose()
+    iso.dispose()
+  })
+
+  b.bench(name="cold_isolate_esm_code_cache_1mb", count=5U, () => {
+    let iso = try! @v8.Isolate::new()
+    let ctx = try! @v8.Context::new(iso)
+    let (ev, ns) = try! ctx.load_esm_with_cache(
+      "ssr-entry.mjs",
+      esm_src,
+      entry_code_cache=esm_cache,
+      no_dep_cached,
+      persist_modules=false,
+      strict_cache=true,
+    )
+    try! ctx.perform_microtask_checkpoint()
+    let def_obj = try! ns.get_property(ctx, "default")
+    let render_fn = try! def_obj.get_property(ctx, "render")
+    let id_v = try! ctx.new_int32(7)
+    let title_v = try! ctx.new_string("ciallo")
+    let out_v = try! render_fn.call(ctx, def_obj, [id_v, title_v])
+    let html = try! out_v.to_string(ctx)
+    b.keep(html)
+    out_v.dispose()
+    title_v.dispose()
+    id_v.dispose()
+    render_fn.dispose()
+    def_obj.dispose()
+    ev.dispose()
+    ns.dispose()
+    ctx.dispose()
+    iso.dispose()
+  })
+}
+
+///|
 test "bench: UTF-8 transcode path vs UTF-16 direct FFI throughput" (
   b : @bench.T,
 ) {
