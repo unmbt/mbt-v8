@@ -1065,8 +1065,73 @@ inline mbt_v8_status_t write_try_catch_error(
   return status;
 }
 
-// L4 fix: Only read `.stack` on genuine native Error objects (never invoke
-// malicious user getters on rejected arbitrary objects).
+inline std::string format_v8_stack_trace(
+    v8::Isolate *isolate,
+    v8::Local<v8::StackTrace> trace) {
+  if (trace.IsEmpty()) {
+    return "";
+  }
+  const int count = trace->GetFrameCount();
+  if (count <= 0) {
+    return "";
+  }
+  std::string out;
+  for (int i = 0; i < count; ++i) {
+    v8::HandleScope frame_scope(isolate);
+    v8::Local<v8::StackFrame> frame =
+        trace->GetFrame(isolate, static_cast<uint32_t>(i));
+    if (frame.IsEmpty()) {
+      continue;
+    }
+    if (!out.empty()) {
+      out.push_back('\n');
+    }
+    out.append("    at ");
+    v8::Local<v8::String> fn_name = frame->GetFunctionName();
+    std::string fn_str =
+        !fn_name.IsEmpty() ? v8_value_to_std_string(isolate, fn_name) : "";
+    v8::Local<v8::String> script_name = frame->GetScriptNameOrSourceURL();
+    std::string script_str =
+        !script_name.IsEmpty()
+            ? v8_value_to_std_string(isolate, script_name)
+            : "";
+    if (script_str.empty()) {
+      script_str = "<anonymous>";
+    }
+    const int line = frame->GetLineNumber();
+    const int col = frame->GetColumn();
+    if (!fn_str.empty()) {
+      out.append(fn_str);
+      out.append(" (");
+      out.append(script_str);
+      if (line > 0) {
+        out.push_back(':');
+        out.append(std::to_string(line));
+        if (col > 0) {
+          out.push_back(':');
+          out.append(std::to_string(col));
+        }
+      }
+      out.push_back(')');
+    } else {
+      out.append(script_str);
+      if (line > 0) {
+        out.push_back(':');
+        out.append(std::to_string(line));
+        if (col > 0) {
+          out.push_back(':');
+          out.append(std::to_string(col));
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// L4 + Hardening fix: Extract stack frames via side-effect-free
+// `v8::Exception::GetStackTrace(exception)` instead of reading `.stack` on JS
+// objects, so user-defined `.stack` getters on native Error instances (or
+// arbitrary rejected values) can never execute untrusted JS or hang the host.
 inline mbt_v8_status_t write_exception_value_error(
     MbtIsolateCore *core,
     v8::Isolate *isolate,
@@ -1079,7 +1144,17 @@ inline mbt_v8_status_t write_exception_value_error(
   std::string msg_text;
   std::string stack_text;
 
+  // Capture side-effect-free stack trace before any message formatting that
+  // might invoke JS `toString()` / `.message` getters.
+  v8::Local<v8::StackTrace> trace;
+  if (!exception.IsEmpty()) {
+    trace = v8::Exception::GetStackTrace(exception);
+  }
+
   v8::Local<v8::Message> msg = v8::Exception::CreateMessage(isolate, exception);
+  if (is_terminated_or_requested(core, isolate, try_catch)) {
+    return write_termination_error(core, out_err);
+  }
   if (!msg.IsEmpty()) {
     line = msg->GetLineNumber(context).FromMaybe(-1);
     int start_col = msg->GetStartColumn(context).FromMaybe(-1);
@@ -1087,19 +1162,12 @@ inline mbt_v8_status_t write_exception_value_error(
       column = start_col + 1;
     }
     msg_text = v8_value_to_std_string(isolate, msg->Get());
-  }
-
-  if (!exception.IsEmpty() && exception->IsNativeError() && exception->IsObject()) {
-    v8::Local<v8::Object> obj = exception.As<v8::Object>();
-    v8::Local<v8::Value> stack_val;
-    if (obj->GetRealNamedProperty(
-               context, v8::String::NewFromUtf8Literal(isolate, "stack"))
-            .ToLocal(&stack_val) &&
-        !stack_val.IsEmpty() && stack_val->IsString()) {
-      stack_text = v8_value_to_std_string(isolate, stack_val);
+    if (trace.IsEmpty()) {
+      trace = msg->GetStackTrace();
     }
   }
-  if (msg_text.empty()) {
+
+  if (msg_text.empty() && !exception.IsEmpty()) {
     msg_text = v8_value_to_std_string(isolate, exception);
   }
   if (is_terminated_or_requested(core, isolate, try_catch)) {
@@ -1107,6 +1175,11 @@ inline mbt_v8_status_t write_exception_value_error(
   }
   if (msg_text.empty()) {
     msg_text = "Unhandled module exception";
+  }
+
+  const std::string frames = format_v8_stack_trace(isolate, trace);
+  if (!frames.empty()) {
+    stack_text = msg_text + "\n" + frames;
   }
   write_error_frame(out_err, line, column, msg_text, stack_text);
   return MBT_V8_ERR_RUNTIME;

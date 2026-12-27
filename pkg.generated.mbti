@@ -114,21 +114,21 @@ pub fn V8Buffer::write_bytes(Self, Bytes, offset? : Int32) -> Unit raise V8Error
 type V8Value
 pub fn V8Value::array_length(Self, Context) -> Int32 raise V8Error
 pub fn V8Value::call(Self, Context, Self, Array[Self], timeout_ms? : Int32) -> Self raise V8Error
-pub fn V8Value::delete_property(Self, Context, String) -> Bool raise V8Error
+pub fn V8Value::delete_property(Self, Context, String, timeout_ms? : Int32) -> Bool raise V8Error
 pub fn V8Value::dispose(Self) -> Unit
-pub fn V8Value::get_index(Self, Context, Int32) -> Self raise V8Error
-pub fn V8Value::get_property(Self, Context, String) -> Self raise V8Error
+pub fn V8Value::get_index(Self, Context, Int32, timeout_ms? : Int32) -> Self raise V8Error
+pub fn V8Value::get_property(Self, Context, String, timeout_ms? : Int32) -> Self raise V8Error
 pub fn V8Value::kind(Self) -> V8ValueKind
 pub fn V8Value::promise_reason(Self, Context) -> Self raise V8Error
-pub fn V8Value::promise_result(Self, Context) -> Self raise V8Error
+pub fn V8Value::promise_result(Self, Context, timeout_ms? : Int32) -> Self raise V8Error
 pub fn V8Value::promise_state(Self, Context) -> PromiseState raise V8Error
-pub fn V8Value::set_index(Self, Context, Int32, Self) -> Unit raise V8Error
-pub fn V8Value::set_property(Self, Context, String, Self) -> Unit raise V8Error
+pub fn V8Value::set_index(Self, Context, Int32, Self, timeout_ms? : Int32) -> Unit raise V8Error
+pub fn V8Value::set_property(Self, Context, String, Self, timeout_ms? : Int32) -> Unit raise V8Error
 pub fn V8Value::to_bool(Self, Context) -> Bool raise V8Error
 pub fn V8Value::to_buffer(Self, Context) -> V8Buffer raise V8Error
 pub fn V8Value::to_bytes(Self, Context) -> Bytes raise V8Error
 pub fn V8Value::to_double(Self, Context) -> Double raise V8Error
-pub fn V8Value::to_int32(Self, Context) -> Int32 raise V8Error
+pub fn V8Value::to_int32(Self, Context, timeout_ms? : Int32) -> Int32 raise V8Error
 pub fn V8Value::to_json(Self, Context) -> String raise V8Error
 pub fn V8Value::to_string(Self, Context) -> String raise V8Error
 

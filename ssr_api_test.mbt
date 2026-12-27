@@ -780,3 +780,669 @@ test "V8-SSR-05: ESM module code cache compiles and loads across cold Isolates (
   fb_def.dispose()
   fb_ns.dispose()
 }
+
+///|
+test "adversarial hardening: promise_result side-effect-free .stack & timeout_ms guards" {
+  let iso = @v8.Isolate::new()
+  let ctx = @v8.Context::new(iso)
+  defer {
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  // 1. Native Error with a poisoned `.stack` getter MUST NOT invoke the getter
+  //    or hang the host when inspected via `promise_result`.
+  let evil_err_p = ctx.eval_value(
+    (
+      #|(() => {
+      #|  const e = new Error("native-err");
+      #|  Object.defineProperty(e, "stack", {
+      #|    get() {
+      #|      globalThis.__stackGetterRan = true;
+      #|      while (true) {}
+      #|    },
+      #|  });
+      #|  return Promise.reject(e);
+      #|})()
+    ),
+  )
+  defer evil_err_p.dispose()
+  try evil_err_p.promise_result(ctx, timeout_ms=100) catch {
+    @v8.V8Error::RuntimeError(message~, stack~, ..) => {
+      assert_true(message.contains("native-err"))
+      assert_true(stack.length() > 0)
+    }
+    other =>
+      fail("expected RuntimeError on native Error rejection, got \{other}")
+  } noraise {
+    v => {
+      v.dispose()
+      fail("expected rejected promise_result to raise")
+    }
+  }
+  assert_eq(ctx.eval_js("typeof globalThis.__stackGetterRan"), "undefined")
+
+  // 2. Rejected native Error with infinite-loop `.message` getter or arbitrary
+  //    object with infinite-loop `toString()` must NEVER hang the host (either
+  //    V8 skips the side-effecting getter and raises RuntimeError immediately,
+  //    or `timeout_ms` terminates it cleanly with ExecutionTerminated).
+  let evil_msg_p = ctx.eval_value(
+    (
+      #|(() => {
+      #|  const e = new Error("x");
+      #|  Object.defineProperty(e, "message", {
+      #|    get() { while (true) {} },
+      #|  });
+      #|  return Promise.reject(e);
+      #|})()
+    ),
+  )
+  defer evil_msg_p.dispose()
+  try evil_msg_p.promise_result(ctx, timeout_ms=50) catch {
+    @v8.V8Error::ExecutionTerminated(_) | @v8.V8Error::RuntimeError(_) => ()
+    other =>
+      fail(
+        "expected ExecutionTerminated or RuntimeError on evil message getter, got \{other}",
+      )
+  } noraise {
+    v => {
+      v.dispose()
+      fail("expected rejection error or timeout")
+    }
+  }
+
+  let evil_to_str_p = ctx.eval_value(
+    "Promise.reject({ toString() { while (true) {} } })",
+  )
+  defer evil_to_str_p.dispose()
+  try evil_to_str_p.promise_result(ctx, timeout_ms=50) catch {
+    @v8.V8Error::ExecutionTerminated(_) | @v8.V8Error::RuntimeError(_) => ()
+    other =>
+      fail(
+        "expected ExecutionTerminated or RuntimeError on evil toString, got \{other}",
+      )
+  } noraise {
+    v => {
+      v.dispose()
+      fail("expected rejection error or timeout")
+    }
+  }
+
+  // 3. Context remains healthy after timeout.
+  assert_eq(ctx.eval_js("1 + 1"), "2")
+}
+
+///|
+test "adversarial hardening: V8Value property/index/to_int32 timeout_ms guards" {
+  let iso = @v8.Isolate::new()
+  let ctx = @v8.Context::new(iso)
+  defer {
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  let trap_obj = ctx.eval_value(
+    (
+      #|new Proxy({}, {
+      #|  get() { while (true) {} },
+      #|  set() { while (true) {} },
+      #|  deleteProperty() { while (true) {} },
+      #|})
+    ),
+  )
+  defer trap_obj.dispose()
+  let one = ctx.new_int32(1)
+  defer one.dispose()
+
+  try trap_obj.get_property(ctx, "k", timeout_ms=50) catch {
+    @v8.V8Error::ExecutionTerminated(_) => ()
+    other => fail("expected ExecutionTerminated on get_property, got \{other}")
+  } noraise {
+    v => {
+      v.dispose()
+      fail("expected timeout")
+    }
+  }
+
+  try trap_obj.set_property(ctx, "k", one, timeout_ms=50) catch {
+    @v8.V8Error::ExecutionTerminated(_) => ()
+    other => fail("expected ExecutionTerminated on set_property, got \{other}")
+  } noraise {
+    _ => fail("expected timeout")
+  }
+
+  try trap_obj.delete_property(ctx, "k", timeout_ms=50) catch {
+    @v8.V8Error::ExecutionTerminated(_) => ()
+    other =>
+      fail("expected ExecutionTerminated on delete_property, got \{other}")
+  } noraise {
+    _ => fail("expected timeout")
+  }
+
+  try trap_obj.get_index(ctx, 0, timeout_ms=50) catch {
+    @v8.V8Error::ExecutionTerminated(_) => ()
+    other => fail("expected ExecutionTerminated on get_index, got \{other}")
+  } noraise {
+    v => {
+      v.dispose()
+      fail("expected timeout")
+    }
+  }
+
+  try trap_obj.set_index(ctx, 0, one, timeout_ms=50) catch {
+    @v8.V8Error::ExecutionTerminated(_) => ()
+    other => fail("expected ExecutionTerminated on set_index, got \{other}")
+  } noraise {
+    _ => fail("expected timeout")
+  }
+
+  let evil_num = ctx.eval_value("({ valueOf() { while (true) {} } })")
+  defer evil_num.dispose()
+  try evil_num.to_int32(ctx, timeout_ms=50) catch {
+    @v8.V8Error::ExecutionTerminated(_) => ()
+    other => fail("expected ExecutionTerminated on to_int32, got \{other}")
+  } noraise {
+    _ => fail("expected timeout")
+  }
+}
+
+///|
+test "adversarial hardening: resizable & immutable ArrayBuffer guards and OOM safety" {
+  let iso = @v8.Isolate::new(max_heap_mb=8)
+  let ctx = @v8.Context::new(iso)
+  defer {
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  // 1. Non-shared resizable ArrayBuffer must not be re-wrapped into a second JS view
+  let rab_val = ctx.eval_value(
+    (
+      #|(() => {
+      #|  const ab = new ArrayBuffer(16, { maxByteLength: 64 });
+      #|  new Uint8Array(ab).fill(7);
+      #|  globalThis.__rab = ab;
+      #|  return ab;
+      #|})()
+    ),
+  )
+  defer rab_val.dispose()
+  let rab_buf = rab_val.to_buffer(ctx)
+  defer rab_buf.dispose()
+  assert_eq(rab_buf.length(), 16)
+  try rab_buf.to_value(ctx) catch {
+    @v8.V8Error::InvalidArgument(_) => ()
+    other =>
+      fail("expected InvalidArgument on resizable to_value, got \{other}")
+  } noraise {
+    v => {
+      v.dispose()
+      fail("expected resizable to_value to reject")
+    }
+  }
+  try rab_buf.attach_global(ctx, "__rabAlias") catch {
+    @v8.V8Error::InvalidArgument(_) => ()
+    other =>
+      fail("expected InvalidArgument on resizable attach_global, got \{other}")
+  } noraise {
+    _ => fail("expected resizable attach_global to reject")
+  }
+
+  // 2. Immutable ArrayBuffer (ES2026 transferToImmutable) rejects writes from MoonBit
+  if ctx.eval_js("typeof ArrayBuffer.prototype.transferToImmutable") ==
+    "function" {
+    let imm_val = ctx.eval_value(
+      (
+        #|(() => {
+        #|  const ab = new ArrayBuffer(4);
+        #|  new Uint8Array(ab).set([1, 2, 3, 4]);
+        #|  return ab.transferToImmutable();
+        #|})()
+      ),
+    )
+    defer imm_val.dispose()
+    let imm_buf = imm_val.to_buffer(ctx)
+    defer imm_buf.dispose()
+    assert_eq(imm_buf.read_bytes(), b"\x01\x02\x03\x04")
+    try imm_buf.write_bytes(b"\x09", offset=0) catch {
+      @v8.V8Error::InvalidArgument(_) => ()
+      other =>
+        fail("expected InvalidArgument on immutable write_bytes, got \{other}")
+    } noraise {
+      _ => fail("expected immutable write_bytes to reject")
+    }
+    try imm_buf.set(0, b'\x09') catch {
+      @v8.V8Error::InvalidArgument(_) => ()
+      other => fail("expected InvalidArgument on immutable set, got \{other}")
+    } noraise {
+      _ => fail("expected immutable set to reject")
+    }
+  }
+
+  // 3. Oversized buffer / Uint8Array exceeding max_heap_mb fails with OutOfMemory (no process abort)
+  try iso.new_buffer(32 * 1024 * 1024) catch {
+    @v8.V8Error::OutOfMemory(_) => ()
+    other => fail("expected OutOfMemory on oversized new_buffer, got \{other}")
+  } noraise {
+    b => {
+      b.dispose()
+      fail("expected OOM")
+    }
+  }
+}
+
+///|
+test "adversarial hardening: ESM cache poisoning, entry reuse, isolation, re-entrant dispose & strict dep cache" {
+  let iso = @v8.Isolate::new()
+  let ctx = @v8.Context::new(iso)
+  defer {
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  // 1. Throwing module must NOT poison persistent cache on load_esm(persist_modules=true)
+  let (bad_ev, bad_ns) = ctx.load_esm(
+    "poison.mjs",
+    b"throw new Error('init-boom');",
+    (_r, _s) => {
+      raise @v8.V8Error::ModuleError(
+        message="none",
+        stack="",
+        line=-1,
+        column=-1,
+      )
+    },
+    persist_modules=true,
+  )
+  ctx.perform_microtask_checkpoint(timeout_ms=200)
+  assert_eq(bad_ev.promise_state(ctx), Rejected)
+  ignore(bad_ev.promise_reason(ctx))
+  bad_ev.dispose()
+  bad_ns.dispose()
+
+  let (ok_ev, ok_ns) = ctx.load_esm(
+    "poison.mjs",
+    b"globalThis.__poisonLoads = (globalThis.__poisonLoads || 0) + 1; export const ok = 42; export function getUrl() { return import.meta.url; }",
+    (_r, _s) => {
+      raise @v8.V8Error::ModuleError(
+        message="none",
+        stack="",
+        line=-1,
+        column=-1,
+      )
+    },
+    persist_modules=true,
+  )
+  ctx.perform_microtask_checkpoint(timeout_ms=200)
+  assert_eq(ok_ev.promise_state(ctx), Fulfilled)
+  let ok_v = ok_ns.get_property(ctx, "ok")
+  assert_eq(ok_v.to_int32(ctx), 42)
+  ok_v.dispose()
+  ok_ev.dispose()
+  ok_ns.dispose()
+
+  // 2. Second load_esm(persist_modules=true) with same entry_specifier reuses cached singleton
+  //    (does not re-run top-level side effects, preserves import.meta.url).
+  let (re_ev, re_ns) = ctx.load_esm(
+    "poison.mjs",
+    b"globalThis.__poisonLoads = 999; export const ok = 0;",
+    (_r, _s) => {
+      raise @v8.V8Error::ModuleError(
+        message="none",
+        stack="",
+        line=-1,
+        column=-1,
+      )
+    },
+    persist_modules=true,
+  )
+  ctx.perform_microtask_checkpoint(timeout_ms=200)
+  assert_eq(re_ev.promise_state(ctx), Fulfilled)
+  assert_eq(ctx.eval_js("String(globalThis.__poisonLoads)"), "1")
+  let re_ok = re_ns.get_property(ctx, "ok")
+  assert_eq(re_ok.to_int32(ctx), 42)
+  let get_url_fn = re_ns.get_property(ctx, "getUrl")
+  let url_val = get_url_fn.call(ctx, re_ns, [])
+  assert_eq(url_val.to_string(ctx), "poison.mjs")
+  url_val.dispose()
+  get_url_fn.dispose()
+  re_ok.dispose()
+  re_ev.dispose()
+  re_ns.dispose()
+
+  // 3. Isolated load_esm(persist_modules=false):
+  //    - lazy import.meta.url still returns module specifier (via GetResourceName fallback)
+  //    - dynamic import() launched during evaluation does NOT leak into persistent cache.
+  let (iso_ev, iso_ns) = ctx.load_esm(
+    "isolated.mjs",
+    (
+      #|globalThis.__isoDynP = import('./iso_dyn.mjs');
+      #|export function lazyUrl() { return import.meta.url; }
+    )
+    |> @utf8.encode,
+    (_r, spec) => {
+      if spec == "./iso_dyn.mjs" {
+        (
+          "./iso_dyn.mjs", b"globalThis.__isoDynCount = (globalThis.__isoDynCount || 0) + 1; export const tag = 'iso';",
+        )
+      } else {
+        raise @v8.V8Error::ModuleError(
+          message="missing \{spec}",
+          stack="",
+          line=-1,
+          column=-1,
+        )
+      }
+    },
+    persist_modules=false,
+  )
+  ctx.perform_microtask_checkpoint(timeout_ms=200)
+  assert_eq(iso_ev.promise_state(ctx), Fulfilled)
+  let lazy_fn = iso_ns.get_property(ctx, "lazyUrl")
+  let lazy_url = lazy_fn.call(ctx, iso_ns, [])
+  assert_eq(lazy_url.to_string(ctx), "isolated.mjs")
+  lazy_url.dispose()
+  lazy_fn.dispose()
+  iso_ev.dispose()
+  iso_ns.dispose()
+  assert_eq(ctx.eval_js("String(globalThis.__isoDynCount)"), "1")
+
+  // Subsequent persistent load of './iso_dyn.mjs' must NOT see the isolated module
+  let (fresh_ev, fresh_ns) = ctx.load_esm(
+    "./iso_dyn.mjs",
+    b"globalThis.__isoDynCount = (globalThis.__isoDynCount || 0) + 10; export const tag = 'fresh';",
+    (_r, _s) => {
+      raise @v8.V8Error::ModuleError(
+        message="none",
+        stack="",
+        line=-1,
+        column=-1,
+      )
+    },
+    persist_modules=true,
+  )
+  ctx.perform_microtask_checkpoint(timeout_ms=200)
+  assert_eq(fresh_ev.promise_state(ctx), Fulfilled)
+  assert_eq(ctx.eval_js("String(globalThis.__isoDynCount)"), "11")
+  fresh_ev.dispose()
+  fresh_ns.dispose()
+
+  // 4. load_esm_with_cache: empty Some(b"") and bad dependency cache both raise CodeCacheRejected under strict_cache=true
+  let bad_cache = b"corrupt-cache-blob-1234567890"
+  try
+    ctx.load_esm_with_cache(
+      "empty_entry.mjs",
+      b"export const x = 1;",
+      entry_code_cache=b"",
+      (_r, _s) => {
+        raise @v8.V8Error::ModuleError(
+          message="none",
+          stack="",
+          line=-1,
+          column=-1,
+        )
+      },
+      persist_modules=false,
+      strict_cache=true,
+    )
+  catch {
+    @v8.V8Error::CodeCacheRejected(_) => ()
+    other =>
+      fail("expected CodeCacheRejected on empty entry cache, got \{other}")
+  } noraise {
+    (e, n) => {
+      e.dispose()
+      n.dispose()
+      fail("expected CodeCacheRejected")
+    }
+  }
+
+  try
+    ctx.load_esm_with_cache(
+      "bad_dep_entry.mjs",
+      b"import { y } from './bad_dep.mjs'; export const x = y;",
+      (_r, spec) => {
+        if spec == "./bad_dep.mjs" {
+          ("./bad_dep.mjs", b"export const y = 2;", Some(bad_cache))
+        } else {
+          raise @v8.V8Error::ModuleError(
+            message="missing \{spec}",
+            stack="",
+            line=-1,
+            column=-1,
+          )
+        }
+      },
+      persist_modules=false,
+      strict_cache=true,
+    )
+  catch {
+    @v8.V8Error::CodeCacheRejected(_) => ()
+    other => fail("expected CodeCacheRejected on bad dep cache, got \{other}")
+  } noraise {
+    (e, n) => {
+      e.dispose()
+      n.dispose()
+      fail("expected CodeCacheRejected")
+    }
+  }
+
+  try
+    ctx.load_esm_with_cache(
+      "empty_dep_entry.mjs",
+      b"import { y } from './empty_dep.mjs'; export const x = y;",
+      (_r, spec) => {
+        if spec == "./empty_dep.mjs" {
+          ("./empty_dep.mjs", b"export const y = 2;", Some(b""))
+        } else {
+          raise @v8.V8Error::ModuleError(
+            message="missing \{spec}",
+            stack="",
+            line=-1,
+            column=-1,
+          )
+        }
+      },
+      persist_modules=false,
+      strict_cache=true,
+    )
+  catch {
+    @v8.V8Error::CodeCacheRejected(_) => ()
+    other => fail("expected CodeCacheRejected on empty dep cache, got \{other}")
+  } noraise {
+    (e, n) => {
+      e.dispose()
+      n.dispose()
+      fail("expected CodeCacheRejected")
+    }
+  }
+
+  // 5. Dynamic import() inside load_esm_with_cache consumes tag 0x02 cache and respects strict_cache
+  let dyn_src = b"export const dynVal = 314;"
+  let dyn_cache = iso.compile_module_code_cache("./dyn_cached.mjs", dyn_src)
+  let (dc_ev, dc_ns) = ctx.load_esm_with_cache(
+    "dyn_consumer.mjs",
+    (
+      #|globalThis.__dynOk = import('./dyn_cached.mjs');
+      #|globalThis.__dynBad = import('./dyn_bad.mjs');
+      #|export const started = 1;
+    )
+    |> @utf8.encode,
+    (_r, spec) => {
+      if spec == "./dyn_cached.mjs" {
+        ("./dyn_cached.mjs", dyn_src, Some(dyn_cache))
+      } else if spec == "./dyn_bad.mjs" {
+        ("./dyn_bad.mjs", b"export const v = 1;", Some(bad_cache))
+      } else {
+        raise @v8.V8Error::ModuleError(
+          message="missing \{spec}",
+          stack="",
+          line=-1,
+          column=-1,
+        )
+      }
+    },
+    persist_modules=false,
+    strict_cache=true,
+  )
+  ctx.perform_microtask_checkpoint(timeout_ms=200)
+  assert_eq(dc_ev.promise_state(ctx), Fulfilled)
+  dc_ev.dispose()
+  dc_ns.dispose()
+
+  let dyn_ok_p = ctx.eval_value("globalThis.__dynOk")
+  assert_eq(dyn_ok_p.promise_state(ctx), Fulfilled)
+  let dyn_ok_ns = dyn_ok_p.promise_result(ctx)
+  let dyn_val = dyn_ok_ns.get_property(ctx, "dynVal")
+  assert_eq(dyn_val.to_int32(ctx), 314)
+  dyn_val.dispose()
+  dyn_ok_ns.dispose()
+  dyn_ok_p.dispose()
+
+  let dyn_bad_p = ctx.eval_value("globalThis.__dynBad")
+  assert_eq(dyn_bad_p.promise_state(ctx), Rejected)
+  let dyn_bad_reason = dyn_bad_p.promise_reason(ctx)
+  assert_true(dyn_bad_reason.to_string(ctx).contains("code cache rejected"))
+  dyn_bad_reason.dispose()
+  dyn_bad_p.dispose()
+
+  // 6. Re-entrant clear_module_resolver() inside static resolve while reusing a pinned cached dep
+  let (pin_ev, pin_ns) = ctx.load_esm(
+    "pin_user.mjs",
+    b"import { ok } from 'poison.mjs'; import { extra } from './extra.mjs'; export const sum = ok + extra;",
+    (_r, spec) => {
+      if spec == "poison.mjs" {
+        ("poison.mjs", b"export const ok = -1;")
+      } else if spec == "./extra.mjs" {
+        // Clear persistent module cache mid-resolution; pinned `poison.mjs` must survive InstantiateModule!
+        ctx.clear_module_resolver()
+        ("./extra.mjs", b"export const extra = 8;")
+      } else {
+        raise @v8.V8Error::ModuleError(
+          message="missing \{spec}",
+          stack="",
+          line=-1,
+          column=-1,
+        )
+      }
+    },
+    persist_modules=true,
+  )
+  ctx.perform_microtask_checkpoint(timeout_ms=200)
+  assert_eq(pin_ev.promise_state(ctx), Fulfilled)
+  let sum_v = pin_ns.get_property(ctx, "sum")
+  assert_eq(sum_v.to_int32(ctx), 50)
+  sum_v.dispose()
+  pin_ev.dispose()
+  pin_ns.dispose()
+
+  // 7. Re-entrant ctx.dispose() inside static resolve returns IsolateDisposed cleanly
+  let ctx2 = @v8.Context::new(iso)
+  try
+    ctx2.load_esm("re_dispose.mjs", b"import './boom.mjs';", (_r, _s) => {
+      ctx2.dispose()
+      ("./boom.mjs", b"export const x = 1;")
+    })
+  catch {
+    @v8.V8Error::IsolateDisposed(_) => ()
+    other =>
+      fail(
+        "expected IsolateDisposed on re-entrant dispose in resolve, got \{other}",
+      )
+  } noraise {
+    (e, n) => {
+      e.dispose()
+      n.dispose()
+      fail("expected IsolateDisposed")
+    }
+  }
+
+  // 8. Concurrent `Promise.all([import('./shared.mjs'), import('./consumer.mjs')])`
+  //    must deduplicate `kInstantiated` modules so singletons are NOT split.
+  let ctx3 = @v8.Context::new(iso)
+  defer ctx3.dispose()
+  ctx3.set_module_resolver((_ref, spec) => {
+    if spec == "./conc_shared.mjs" {
+      (
+        "./conc_shared.mjs", b"globalThis.__concLoads = (globalThis.__concLoads || 0) + 1; export const state = { id: globalThis.__concLoads };",
+      )
+    } else if spec == "./conc_consumer.mjs" {
+      (
+        "./conc_consumer.mjs", b"import { state } from './conc_shared.mjs'; export const ref = state;",
+      )
+    } else {
+      raise @v8.V8Error::ModuleError(
+        message="missing \{spec}",
+        stack="",
+        line=-1,
+        column=-1,
+      )
+    }
+  })
+  let conc_p = ctx3.eval_value(
+    (
+      #|Promise.all([
+      #|  import('./conc_shared.mjs'),
+      #|  import('./conc_consumer.mjs'),
+      #|]).then(([m1, m2]) => `${m1.state === m2.ref}:${globalThis.__concLoads}`)
+    ),
+  )
+  defer conc_p.dispose()
+  ctx3.perform_microtask_checkpoint(timeout_ms=200)
+  assert_eq(conc_p.promise_state(ctx3), Fulfilled)
+  let conc_res = conc_p.promise_result(ctx3)
+  assert_eq(conc_res.to_string(ctx3), "true:1")
+  conc_res.dispose()
+}
+
+///|
+test "adversarial hardening: re-entrant host_fn rollback & value host argc ceiling" {
+  let iso = @v8.Isolate::new(max_host_args_bytes=64)
+  let ctx = @v8.Context::new(iso)
+  defer {
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  // 1. Re-entrant registration inside a failing globalThis setter must NOT corrupt nested slot
+  ctx.register_ctx_fn("innerTrigger", (inner_ctx, _args) => {
+    inner_ctx.register_value_fn("survivor", (c, _a) => c.new_int32(777))
+    "registered"
+  })
+  ignore(
+    ctx.eval_js(
+      (
+        #|Object.defineProperty(globalThis, "trappedName", {
+        #|  set() {
+        #|    innerTrigger();
+        #|    throw new Error("setter-reject");
+        #|  },
+        #|  configurable: true,
+        #|});
+      ),
+    ),
+  )
+  try ctx.register_value_fn("trappedName", (c, _a) => c.new_int32(0)) catch {
+    @v8.V8Error::RuntimeError(_) => ()
+    other => fail("expected RuntimeError from throwing setter, got \{other}")
+  } noraise {
+    _ => fail("expected throwing setter error")
+  }
+  assert_eq(ctx.eval_js("String(survivor())"), "777")
+
+  // 2. Excess argc on register_value_fn under small max_host_args_bytes throws RangeError
+  let res = ctx.eval_js(
+    (
+      #|(() => {
+      #|  const args = new Array(100).fill(1);
+      #|  try {
+      #|    survivor(...args);
+      #|    return "unexpected";
+      #|  } catch (e) {
+      #|    return e.name;
+      #|  }
+      #|})()
+    ),
+  )
+  assert_eq(res, "RangeError")
+}

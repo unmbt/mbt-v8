@@ -178,13 +178,13 @@ fn esm_resolve_trampoline(
             raw_source
           }
           match cache_opt {
-            Some(cache_bytes) if cache_bytes.length() > 0 =>
+            Some(cache_bytes) =>
               encode_esm_ok_cached_reply(
                 @utf8.encode(resolved_id),
                 js_source,
                 cache_bytes,
               )
-            _ => encode_esm_ok_reply(@utf8.encode(resolved_id), js_source)
+            None => encode_esm_ok_reply(@utf8.encode(resolved_id), js_source)
           }
         }
       }
@@ -364,10 +364,14 @@ fn Context::eval_esm_start_with_slot(
 ///   read `default` or named exports).
 /// - Any entry or resolved module ending in `.ts` / `.mts` / `.cts` is
 ///   automatically type-stripped via `unmbt/ts-strip` with 1:1 line numbers.
-/// - When `persist_modules = true` (default), successfully evaluated modules
+/// - When `persist_modules = true` (default), synchronously fulfilled modules
 ///   are committed to this `Context`'s module cache so subsequent dynamic
-///   `import()` calls and later `load_esm` calls share the same module
-///   instances.
+///   `import()` calls and later `load_esm` calls reuse the same module
+///   instances (errored or pending top-level `await` modules are never cached).
+/// - Resolver lifetime note: `resolve` is only active synchronously during the
+///   `load_esm` call. If exported async functions or post-`await` TLA code
+///   invoke dynamic `import()` after `load_esm` returns, register a persistent
+///   resolver via `Context::set_module_resolver` beforehand.
 pub fn Context::load_esm(
   self : Context,
   entry_specifier : String,
@@ -403,10 +407,18 @@ pub fn Context::load_esm(
 /// `Isolate::compile_module_code_cache`) for both the entry module and resolved
 /// dependencies.
 ///
-/// - When `strict_cache = false` (default), a rejected cache safely falls back
-///   to compiling from source.
-/// - When `strict_cache = true`, a non-empty cache rejected by V8 immediately
-///   raises `V8Error::CodeCacheRejected`.
+/// - When `strict_cache = false` (default), an empty or rejected cache safely
+///   falls back to compiling from source.
+/// - When `strict_cache = true`, an explicit `Some(bytes)` cache that is empty
+///   or rejected by V8 immediately raises `V8Error::CodeCacheRejected` (`None`
+///   compiles from source without consuming a cache).
+/// - Resolver lifetime note: `resolve` is only active synchronously during the
+///   `load_esm_with_cache` call; for post-`await` or request-time dynamic
+///   `import()`, register a persistent resolver via `Context::set_module_resolver`.
+/// - Cache invalidation note: V8 validates source byte length rather than a
+///   cryptographic source hash (`--no-code-cache-source-hash-sha256` default),
+///   so callers must key code caches by content hash or build revision when
+///   module source changes.
 pub fn Context::load_esm_with_cache(
   self : Context,
   entry_specifier : String,
@@ -418,6 +430,11 @@ pub fn Context::load_esm_with_cache(
   strict_cache~ : Bool = false,
 ) -> (V8Value, V8Value) raise V8Error {
   let t_ms = validate_timeout_ms(timeout_ms)
+  if strict_cache {
+    if entry_code_cache is Some(c) && c.is_empty() {
+      raise CodeCacheRejected(message="V8 module code cache is empty")
+    }
+  }
   ensure_esm_resolver()
   let entry_js = if is_ts_specifier(entry_specifier) {
     strip_ts_utf8_or_raise(entry_source)

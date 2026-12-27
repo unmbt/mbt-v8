@@ -7,8 +7,13 @@ namespace {
 struct EsmEvalState {
   MbtContextCore *ctx_core = nullptr;
   int32_t resolver_slot_id = 0;
+  bool persist_modules = false;
   bool reuse_cached = false;
+  bool strict_cache = false;
   std::unordered_map<std::string, v8::Global<v8::Module>> modules;
+  // Pinned handles to already-cached modules reused during InstantiateModule,
+  // shielding instantiation from re-entrant clear_module_resolver().
+  std::unordered_map<std::string, v8::Global<v8::Module>> pinned_cached;
   // Multimap keyed by Module::GetIdentityHash() with exact Global<Module>* check
   // to eliminate 31-bit identity hash collisions.
   std::unordered_multimap<int, std::pair<const v8::Global<v8::Module> *, std::string>>
@@ -21,6 +26,10 @@ struct EsmEvalState {
       kv.second.Reset();
     }
     modules.clear();
+    for (auto &kv : pinned_cached) {
+      kv.second.Reset();
+    }
+    pinned_cached.clear();
     hash_to_specifier.clear();
     resolved_edges.clear();
   }
@@ -469,12 +478,16 @@ bool decode_esm_resolver_reply(
     std::string *out_resolved_id,
     std::string *out_source,
     std::string *out_cache,
+    bool *out_has_cache,
     mbt_v8_status_t *out_err_code,
     int32_t *out_err_line,
     int32_t *out_err_col,
     std::string *out_err_msg) {
   if (out_cache != nullptr) {
     out_cache->clear();
+  }
+  if (out_has_cache != nullptr) {
+    *out_has_cache = false;
   }
   if (reply == nullptr) {
     *out_err_code = MBT_V8_ERR_MODULE;
@@ -552,6 +565,9 @@ bool decode_esm_resolver_reply(
       *out_err_col = -1;
       *out_err_msg = "Malformed ESM code cache frame";
       return false;
+    }
+    if (out_has_cache != nullptr) {
+      *out_has_cache = true;
     }
     if (out_cache != nullptr && cache_len > 0) {
       out_cache->assign(
@@ -658,6 +674,11 @@ v8::MaybeLocal<v8::Module> v8_dynamic_esm_resolve_callback(
         !mod_it->second.IsEmpty()) {
       return mod_it->second.Get(isolate);
     }
+    auto pin_it = g_active_dyn_staged->pinned_cached.find(target_id);
+    if (pin_it != g_active_dyn_staged->pinned_cached.end() &&
+        !pin_it->second.IsEmpty()) {
+      return pin_it->second.Get(isolate);
+    }
   }
   if (g_active_esm_state != nullptr &&
       g_active_esm_state->ctx_core == ctx_core) {
@@ -667,13 +688,20 @@ v8::MaybeLocal<v8::Module> v8_dynamic_esm_resolve_callback(
       return mod_it->second.Get(isolate);
     }
   }
-  auto mod_it = ctx_core->dynamic_modules.find(target_id);
-  if (mod_it == ctx_core->dynamic_modules.end() || mod_it->second.IsEmpty()) {
-    isolate->ThrowException(v8::Exception::Error(
-        v8::String::NewFromUtf8Literal(isolate, "Module missing from cache")));
-    return v8::MaybeLocal<v8::Module>();
+  const bool allow_persist_lookup =
+      !(g_active_esm_state != nullptr &&
+        g_active_esm_state->ctx_core == ctx_core &&
+        !g_active_esm_state->persist_modules);
+  if (allow_persist_lookup) {
+    auto mod_it = ctx_core->dynamic_modules.find(target_id);
+    if (mod_it != ctx_core->dynamic_modules.end() &&
+        !mod_it->second.IsEmpty()) {
+      return mod_it->second.Get(isolate);
+    }
   }
-  return mod_it->second.Get(isolate);
+  isolate->ThrowException(v8::Exception::Error(
+      v8::String::NewFromUtf8Literal(isolate, "Module missing from cache")));
+  return v8::MaybeLocal<v8::Module>();
 }
 
 struct EsmStateGuard {
@@ -690,6 +718,10 @@ struct EsmStateGuard {
     g_active_esm_state = prev;
   }
 };
+
+inline bool is_reusable_module_status(v8::Module::Status st) {
+  return st == v8::Module::kInstantiated || st == v8::Module::kEvaluated;
+}
 
 v8::MaybeLocal<v8::Module> v8_esm_resolve_callback(
     v8::Local<v8::Context> /*context*/,
@@ -729,11 +761,18 @@ v8::MaybeLocal<v8::Module> v8_esm_resolve_callback(
   if (mod_it != state->modules.end() && !mod_it->second.IsEmpty()) {
     return mod_it->second.Get(isolate);
   }
+  auto pin_it = state->pinned_cached.find(edge_it->second);
+  if (pin_it != state->pinned_cached.end() && !pin_it->second.IsEmpty()) {
+    return pin_it->second.Get(isolate);
+  }
   if (state->reuse_cached && state->ctx_core != nullptr) {
     auto cached_it = state->ctx_core->dynamic_modules.find(edge_it->second);
     if (cached_it != state->ctx_core->dynamic_modules.end() &&
         !cached_it->second.IsEmpty()) {
-      return cached_it->second.Get(isolate);
+      v8::Local<v8::Module> cm = cached_it->second.Get(isolate);
+      if (is_reusable_module_status(cm->GetStatus())) {
+        return cm;
+      }
     }
   }
   isolate->ThrowException(v8::Exception::Error(
@@ -767,12 +806,50 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
   const int32_t entry_cache_len =
       entry_cache_or_empty != nullptr ? Moonbit_array_length(entry_cache_or_empty) : 0;
 
+  auto is_disposed_now = [&]() -> bool {
+    return core->disposed.load(std::memory_order_acquire) ||
+           ctx_core == nullptr ||
+           ctx_core->disposed.load(std::memory_order_acquire);
+  };
+
+  // Reuse an already-evaluated entry module when `reuse_cached` is enabled
+  // (`load_esm(..., persist_modules=true)`), preserving singleton identity and
+  // avoiding duplicate module records or erased `import.meta.url` mappings.
+  if (reuse_cached && ctx_core != nullptr) {
+    auto cached_entry = ctx_core->dynamic_modules.find(entry_spec);
+    if (cached_entry != ctx_core->dynamic_modules.end() &&
+        !cached_entry->second.IsEmpty()) {
+      v8::Local<v8::Module> cached_mod = cached_entry->second.Get(isolate);
+      const v8::Module::Status st = cached_mod->GetStatus();
+      if (st == v8::Module::kErrored) {
+        evict_dynamic_module_locked(ctx_core, isolate, cached_mod);
+      } else if (is_reusable_module_status(st)) {
+        v8::Local<v8::Value> eval_val;
+        if (!cached_mod->Evaluate(context).ToLocal(&eval_val) ||
+            is_terminated_or_requested(core, isolate, try_catch)) {
+          return write_try_catch_error(core, isolate, context, try_catch,
+                                       MBT_V8_ERR_RUNTIME, out_err);
+        }
+        *out_eval_val = eval_val;
+        *out_ns_val = cached_mod->GetModuleNamespace();
+        return MBT_V8_OK;
+      }
+    }
+  }
+
   auto compile_module_from_bytes = [&](const std::string &spec_str,
                                        const char *src_ptr,
                                        int32_t src_len,
                                        const uint8_t *cache_ptr,
                                        int32_t cache_len,
+                                       bool has_explicit_cache,
                                        v8::Local<v8::Module> *out_mod) -> mbt_v8_status_t {
+    if (has_explicit_cache && (cache_ptr == nullptr || cache_len <= 0)) {
+      if (strict_cache) {
+        write_error_frame(out_err, -1, -1, "V8 module code cache is empty", "");
+        return MBT_V8_ERR_CODE_CACHE_REJECTED;
+      }
+    }
     v8::Local<v8::String> name_str;
     if (!v8::String::NewFromUtf8(isolate, spec_str.data(),
                                  v8::NewStringType::kNormal,
@@ -800,6 +877,9 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
           v8::ScriptCompiler::CompileModule(
               isolate, &source, v8::ScriptCompiler::kConsumeCodeCache)
               .ToLocal(out_mod);
+      if (is_terminated_or_requested(core, isolate, try_catch)) {
+        return write_termination_error(core, out_err);
+      }
       if (strict_cache && source.GetCachedData() != nullptr &&
           source.GetCachedData()->rejected) {
         write_error_frame(
@@ -808,7 +888,7 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
             "");
         return MBT_V8_ERR_CODE_CACHE_REJECTED;
       }
-      if (!compiled || is_terminated_or_requested(core, isolate, try_catch)) {
+      if (!compiled) {
         return write_try_catch_error(core, isolate, context, try_catch,
                                      MBT_V8_ERR_SYNTAX, out_err);
       }
@@ -826,13 +906,16 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
   EsmEvalState state;
   state.ctx_core = ctx_core;
   state.resolver_slot_id = resolver_slot_id;
+  state.persist_modules = persist_modules;
   state.reuse_cached = reuse_cached;
+  state.strict_cache = strict_cache;
   EsmStateGuard guard(&state);
 
   v8::Local<v8::Module> entry_mod;
   mbt_v8_status_t status = compile_module_from_bytes(
       entry_spec, reinterpret_cast<const char *>(entry_source_utf8),
-      entry_src_len, entry_cache_or_empty, entry_cache_len, &entry_mod);
+      entry_src_len, entry_cache_or_empty, entry_cache_len,
+      /*has_explicit_cache=*/false, &entry_mod);
   if (status != MBT_V8_OK) {
     return status;
   }
@@ -854,6 +937,10 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
     if (is_terminated_or_requested(core, isolate, try_catch)) {
       return write_termination_error(core, out_err);
     }
+    if (is_disposed_now()) {
+      write_error_frame(out_err, -1, -1, "Context has been disposed", "");
+      return MBT_V8_ERR_ISOLATE_DISPOSED;
+    }
     std::string cur_spec = queue.front();
     queue.pop_front();
 
@@ -867,6 +954,10 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
       if (is_terminated_or_requested(core, isolate, try_catch)) {
         return write_termination_error(core, out_err);
       }
+      if (is_disposed_now()) {
+        write_error_frame(out_err, -1, -1, "Context has been disposed", "");
+        return MBT_V8_ERR_ISOLATE_DISPOSED;
+      }
       v8::Local<v8::ModuleRequest> req =
           requests->Get(i).As<v8::ModuleRequest>();
       const std::string req_spec =
@@ -874,6 +965,11 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
       const std::string edge_key = make_edge_key(cur_spec, req_spec);
       if (state.resolved_edges.find(edge_key) != state.resolved_edges.end()) {
         continue;
+      }
+      if (state.resolved_edges.size() >= kMaxDynamicEdges) {
+        write_error_frame(out_err, -1, -1,
+                          "ESM static module edge limit exceeded", "");
+        return MBT_V8_ERR_MODULE;
       }
 
       if (resolver == nullptr) {
@@ -896,15 +992,23 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
         }
         return write_termination_error(core, out_err);
       }
+      if (is_disposed_now()) {
+        if (reply != nullptr) {
+          moonbit_decref(reply);
+        }
+        write_error_frame(out_err, -1, -1, "Context has been disposed", "");
+        return MBT_V8_ERR_ISOLATE_DISPOSED;
+      }
       std::string resolved_id;
       std::string dep_src;
       std::string dep_cache;
+      bool dep_has_cache = false;
       mbt_v8_status_t dep_err_code = MBT_V8_OK;
       int32_t dep_err_line = -1;
       int32_t dep_err_col = -1;
       std::string dep_err_msg;
       const bool dep_ok = decode_esm_resolver_reply(
-          reply, req_spec, &resolved_id, &dep_src, &dep_cache,
+          reply, req_spec, &resolved_id, &dep_src, &dep_cache, &dep_has_cache,
           &dep_err_code, &dep_err_line, &dep_err_col, &dep_err_msg);
       if (reply != nullptr) {
         moonbit_decref(reply);
@@ -916,15 +1020,29 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
 
       state.resolved_edges[edge_key] = resolved_id;
 
-      bool already_present = state.modules.find(resolved_id) != state.modules.end();
+      bool already_present =
+          state.modules.find(resolved_id) != state.modules.end() ||
+          state.pinned_cached.find(resolved_id) != state.pinned_cached.end();
       if (!already_present && reuse_cached && ctx_core != nullptr) {
         auto cached_it = ctx_core->dynamic_modules.find(resolved_id);
         if (cached_it != ctx_core->dynamic_modules.end() &&
             !cached_it->second.IsEmpty()) {
-          already_present = true;
+          v8::Local<v8::Module> cm = cached_it->second.Get(isolate);
+          const v8::Module::Status st = cm->GetStatus();
+          if (st == v8::Module::kErrored) {
+            evict_dynamic_module_locked(ctx_core, isolate, cm);
+          } else if (is_reusable_module_status(st)) {
+            state.pinned_cached[resolved_id].Reset(isolate, cm);
+            already_present = true;
+          }
         }
       }
       if (!already_present) {
+        if (state.modules.size() >= kMaxCachedDynamicModules) {
+          write_error_frame(out_err, -1, -1,
+                            "ESM static module graph limit exceeded", "");
+          return MBT_V8_ERR_MODULE;
+        }
         v8::Local<v8::Module> dep_mod;
         const uint8_t *cache_ptr =
             dep_cache.empty()
@@ -932,7 +1050,8 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
                 : reinterpret_cast<const uint8_t *>(dep_cache.data());
         mbt_v8_status_t dep_status = compile_module_from_bytes(
             resolved_id, dep_src.data(), static_cast<int32_t>(dep_src.size()),
-            cache_ptr, static_cast<int32_t>(dep_cache.size()), &dep_mod);
+            cache_ptr, static_cast<int32_t>(dep_cache.size()), dep_has_cache,
+            &dep_mod);
         if (dep_status != MBT_V8_OK) {
           return dep_status;
         }
@@ -945,6 +1064,11 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
         queue.push_back(resolved_id);
       }
     }
+  }
+
+  if (is_disposed_now()) {
+    write_error_frame(out_err, -1, -1, "Context has been disposed", "");
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
   }
 
   bool instantiated = false;
@@ -961,6 +1085,11 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
     return MBT_V8_ERR_MODULE;
   }
 
+  if (is_disposed_now()) {
+    write_error_frame(out_err, -1, -1, "Context has been disposed", "");
+    return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+
   v8::Local<v8::Value> eval_val;
   if (!entry_mod->Evaluate(context).ToLocal(&eval_val) ||
       is_terminated_or_requested(core, isolate, try_catch)) {
@@ -969,28 +1098,50 @@ mbt_v8_status_t compile_instantiate_evaluate_esm(
   }
 
   // Publish evaluated static ESM modules into the Context's unified module
-  // cache ONLY after Evaluate() completes without termination (C2 fix), so
-  // subsequent dynamic import() calls share the exact same Module Record
-  // instances without ever caching a terminated/un-evaluated module.
-  if (persist_modules && ctx_core != nullptr &&
-      !ctx_core->disposed.load(std::memory_order_acquire)) {
+  // cache ONLY when evaluation settled synchronously without error (C2 +
+  // Hardening fix): never cache `kErrored`, rejected, or unsettled TLA modules,
+  // and verify capacity atomically so we never commit a torn partial graph.
+  bool can_publish =
+      persist_modules && !is_disposed_now() &&
+      entry_mod->GetStatus() == v8::Module::kEvaluated;
+  if (can_publish && !eval_val.IsEmpty() && eval_val->IsPromise()) {
+    if (eval_val.As<v8::Promise>()->State() != v8::Promise::kFulfilled) {
+      can_publish = false;
+    }
+  }
+  if (can_publish) {
+    size_t new_mods = 0u;
     for (auto &kv : state.modules) {
       if (kv.second.IsEmpty()) continue;
+      if (kv.second.Get(isolate)->GetStatus() != v8::Module::kEvaluated) {
+        can_publish = false;
+        break;
+      }
       if (ctx_core->dynamic_modules.find(kv.first) ==
-              ctx_core->dynamic_modules.end() &&
-          ctx_core->dynamic_modules.size() >= kMaxCachedDynamicModules) {
-        break;
+          ctx_core->dynamic_modules.end()) {
+        new_mods += 1u;
       }
-      v8::Local<v8::Module> m = kv.second.Get(isolate);
-      upsert_dynamic_module_locked(ctx_core, isolate, kv.first, m);
     }
-    for (const auto &ekv : state.resolved_edges) {
-      if (ctx_core->dynamic_resolved_edges.find(ekv.first) ==
-              ctx_core->dynamic_resolved_edges.end() &&
-          ctx_core->dynamic_resolved_edges.size() >= kMaxDynamicEdges) {
-        break;
+    size_t new_edges = 0u;
+    if (can_publish) {
+      for (const auto &ekv : state.resolved_edges) {
+        if (ctx_core->dynamic_resolved_edges.find(ekv.first) ==
+            ctx_core->dynamic_resolved_edges.end()) {
+          new_edges += 1u;
+        }
       }
-      ctx_core->dynamic_resolved_edges[ekv.first] = ekv.second;
+    }
+    if (can_publish &&
+        ctx_core->dynamic_modules.size() + new_mods <= kMaxCachedDynamicModules &&
+        ctx_core->dynamic_resolved_edges.size() + new_edges <= kMaxDynamicEdges) {
+      for (auto &kv : state.modules) {
+        if (kv.second.IsEmpty()) continue;
+        v8::Local<v8::Module> m = kv.second.Get(isolate);
+        upsert_dynamic_module_locked(ctx_core, isolate, kv.first, m);
+      }
+      for (const auto &ekv : state.resolved_edges) {
+        ctx_core->dynamic_resolved_edges[ekv.first] = ekv.second;
+      }
     }
   }
 
@@ -1133,6 +1284,15 @@ void v8_init_import_meta_callback(
       }
     }
   }
+  // Fallback to V8's ScriptOrigin resource name so lazy `import.meta.url`
+  // inside isolated (`persist_modules = false`) modules still returns the
+  // module specifier after EsmEvalState exits.
+  if (url.empty()) {
+    v8::Local<v8::Value> res_name = module->GetResourceName();
+    if (!res_name.IsEmpty() && res_name->IsString()) {
+      url = v8_value_to_std_string(isolate, res_name);
+    }
+  }
   v8::Local<v8::String> url_key =
       v8::String::NewFromUtf8Literal(isolate, "url");
   v8::Local<v8::String> url_val;
@@ -1259,19 +1419,29 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
   std::string entry_resolved_id;
   std::string entry_source;
   std::string entry_cache;
+  bool entry_has_cache = false;
   mbt_v8_status_t err_code = MBT_V8_OK;
   int32_t err_line = -1;
   int32_t err_col = -1;
   std::string err_msg;
   const bool decoded = decode_esm_resolver_reply(
       reply, req_spec, &entry_resolved_id, &entry_source, &entry_cache,
-      &err_code, &err_line, &err_col, &err_msg);
+      &entry_has_cache, &err_code, &err_line, &err_col, &err_msg);
   if (reply != nullptr) {
     moonbit_decref(reply);
   }
   if (!decoded) {
     return reject_dyn_import_msg(isolate, context, err_code, err_msg);
   }
+
+  const bool allow_persist =
+      !(g_active_esm_state != nullptr &&
+        g_active_esm_state->ctx_core == ctx_core &&
+        !g_active_esm_state->persist_modules);
+  const bool dyn_strict_cache =
+      g_active_esm_state != nullptr &&
+      g_active_esm_state->ctx_core == ctx_core &&
+      g_active_esm_state->strict_cache;
 
   auto finish_module = [&](v8::Local<v8::Module> mod)
       -> v8::MaybeLocal<v8::Promise> {
@@ -1330,11 +1500,19 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
     }
   }
 
-  // Check persistent per-context dynamic module cache.
-  auto cached_it = ctx_core->dynamic_modules.find(entry_resolved_id);
-  if (cached_it != ctx_core->dynamic_modules.end() &&
-      !cached_it->second.IsEmpty()) {
-    return finish_module(cached_it->second.Get(isolate));
+  // Check persistent per-context dynamic module cache (skip when running
+  // inside an isolated `load_esm(..., persist_modules=false)` call).
+  if (allow_persist) {
+    auto cached_it = ctx_core->dynamic_modules.find(entry_resolved_id);
+    if (cached_it != ctx_core->dynamic_modules.end() &&
+        !cached_it->second.IsEmpty()) {
+      v8::Local<v8::Module> cached_mod = cached_it->second.Get(isolate);
+      if (cached_mod->GetStatus() == v8::Module::kErrored) {
+        evict_dynamic_module_locked(ctx_core, isolate, cached_mod);
+      } else {
+        return finish_module(cached_mod);
+      }
+    }
   }
 
   // Compile entry and transitive static dependencies into an isolated local
@@ -1344,6 +1522,8 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
   EsmEvalState staged;
   staged.ctx_core = ctx_core;
   staged.resolver_slot_id = slot_id;
+  staged.persist_modules = allow_persist;
+  staged.strict_cache = dyn_strict_cache;
   struct StagedCleanup {
     EsmEvalState *s;
     ~StagedCleanup() { s->reset_all(); }
@@ -1351,24 +1531,42 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
 
   auto has_existing_module = [&](const std::string &id) -> bool {
     if (staged.modules.find(id) != staged.modules.end()) return true;
+    if (staged.pinned_cached.find(id) != staged.pinned_cached.end()) return true;
     if (g_active_esm_state != nullptr &&
         g_active_esm_state->ctx_core == ctx_core &&
         g_active_esm_state->modules.find(id) !=
             g_active_esm_state->modules.end()) {
       return true;
     }
-    if (ctx_core->dynamic_modules.find(id) != ctx_core->dynamic_modules.end()) {
-      return true;
+    if (allow_persist) {
+      auto cit = ctx_core->dynamic_modules.find(id);
+      if (cit != ctx_core->dynamic_modules.end() && !cit->second.IsEmpty()) {
+        v8::Local<v8::Module> cm = cit->second.Get(isolate);
+        if (cm->GetStatus() == v8::Module::kErrored) {
+          evict_dynamic_module_locked(ctx_core, isolate, cm);
+        } else if (is_reusable_module_status(cm->GetStatus())) {
+          staged.pinned_cached[id].Reset(isolate, cm);
+          return true;
+        }
+      }
     }
     return false;
   };
 
   auto compile_mod = [&](const std::string &spec_id,
                          const std::string &src_text,
+                         const std::string &cache_bytes,
+                         bool has_explicit_cache,
                          v8::Local<v8::Module> *out_mod,
                          v8::Local<v8::Value> *out_exc,
                          bool *out_terminated) -> bool {
     v8::TryCatch inner_tc(isolate);
+    if (has_explicit_cache && cache_bytes.empty() && dyn_strict_cache) {
+      *out_terminated = false;
+      *out_exc = v8::Exception::Error(v8::String::NewFromUtf8Literal(
+          isolate, "V8 module code cache is empty"));
+      return false;
+    }
     v8::Local<v8::String> name_str;
     v8::Local<v8::String> src_str;
     if (!v8::String::NewFromUtf8(
@@ -1386,6 +1584,36 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
     v8::ScriptOrigin origin(
         name_str, 0, 0, false, -1, v8::Local<v8::Value>(), false, false,
         /*is_module=*/true);
+    if (!cache_bytes.empty()) {
+      auto *cached_data = new v8::ScriptCompiler::CachedData(
+          reinterpret_cast<const uint8_t *>(cache_bytes.data()),
+          static_cast<int>(cache_bytes.size()),
+          v8::ScriptCompiler::CachedData::BufferNotOwned);
+      v8::ScriptCompiler::Source source(src_str, origin, cached_data);
+      const bool compiled =
+          v8::ScriptCompiler::CompileModule(
+              isolate, &source, v8::ScriptCompiler::kConsumeCodeCache)
+              .ToLocal(out_mod);
+      if (is_terminated_or_requested(core, isolate, inner_tc)) {
+        *out_terminated = true;
+        *out_exc = inner_tc.Exception();
+        return false;
+      }
+      if (dyn_strict_cache && source.GetCachedData() != nullptr &&
+          source.GetCachedData()->rejected) {
+        *out_terminated = false;
+        *out_exc = v8::Exception::Error(v8::String::NewFromUtf8Literal(
+            isolate,
+            "V8 module code cache rejected (version, flags, or source mismatch)"));
+        return false;
+      }
+      if (!compiled) {
+        *out_terminated = false;
+        *out_exc = inner_tc.Exception();
+        return false;
+      }
+      return true;
+    }
     v8::ScriptCompiler::Source source(src_str, origin);
     if (!v8::ScriptCompiler::CompileModule(isolate, &source).ToLocal(out_mod) ||
         is_terminated_or_requested(core, isolate, inner_tc)) {
@@ -1396,7 +1624,8 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
     return true;
   };
 
-  if (ctx_core->dynamic_modules.size() + 1u > kMaxCachedDynamicModules) {
+  if (allow_persist &&
+      ctx_core->dynamic_modules.size() + 1u > kMaxCachedDynamicModules) {
     return reject_dyn_import_with_error(
         isolate, context,
         v8::Exception::RangeError(v8::String::NewFromUtf8Literal(
@@ -1406,8 +1635,8 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
   v8::Local<v8::Module> entry_mod;
   v8::Local<v8::Value> compile_exc;
   bool terminated = false;
-  if (!compile_mod(entry_resolved_id, entry_source, &entry_mod, &compile_exc,
-                   &terminated)) {
+  if (!compile_mod(entry_resolved_id, entry_source, entry_cache,
+                   entry_has_cache, &entry_mod, &compile_exc, &terminated)) {
     if (terminated) {
       return v8::MaybeLocal<v8::Promise>();
     }
@@ -1451,16 +1680,22 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
       if (staged.resolved_edges.find(edge_key) != staged.resolved_edges.end()) {
         continue;
       }
-      if (ctx_core->dynamic_resolved_edges.find(edge_key) !=
-          ctx_core->dynamic_resolved_edges.end()) {
-        const std::string &target_id = ctx_core->dynamic_resolved_edges[edge_key];
-        if (has_existing_module(target_id)) {
-          continue;
+      if (allow_persist) {
+        auto edge_it = ctx_core->dynamic_resolved_edges.find(edge_key);
+        if (edge_it != ctx_core->dynamic_resolved_edges.end()) {
+          // Copy target_id by value so evicting an errored module inside
+          // has_existing_module() cannot invalidate the string reference.
+          const std::string target_id = edge_it->second;
+          if (has_existing_module(target_id)) {
+            staged.resolved_edges[edge_key] = target_id;
+            continue;
+          }
         }
       }
 
-      if (ctx_core->dynamic_resolved_edges.size() +
-              staged.resolved_edges.size() + 1u >
+      const size_t existing_edges =
+          allow_persist ? ctx_core->dynamic_resolved_edges.size() : 0u;
+      if (existing_edges + staged.resolved_edges.size() + 1u >
           kMaxDynamicEdges) {
         return iter_scope.EscapeMaybe(reject_dyn_import_with_error(
             isolate, context,
@@ -1491,13 +1726,15 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
       std::string dep_resolved_id;
       std::string dep_src;
       std::string dep_cache;
+      bool dep_has_cache = false;
       mbt_v8_status_t dep_err_code = MBT_V8_OK;
       int32_t dep_err_line = -1;
       int32_t dep_err_col = -1;
       std::string dep_err_msg;
       const bool dep_ok = decode_esm_resolver_reply(
           d_reply, dep_req_spec, &dep_resolved_id, &dep_src, &dep_cache,
-          &dep_err_code, &dep_err_line, &dep_err_col, &dep_err_msg);
+          &dep_has_cache, &dep_err_code, &dep_err_line, &dep_err_col,
+          &dep_err_msg);
       if (d_reply != nullptr) {
         moonbit_decref(d_reply);
       }
@@ -1508,7 +1745,9 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
 
       staged.resolved_edges[edge_key] = dep_resolved_id;
       if (!has_existing_module(dep_resolved_id)) {
-        if (ctx_core->dynamic_modules.size() + staged.modules.size() + 1u >
+        const size_t existing_mods =
+            allow_persist ? ctx_core->dynamic_modules.size() : 0u;
+        if (existing_mods + staged.modules.size() + 1u >
             kMaxCachedDynamicModules) {
           return iter_scope.EscapeMaybe(reject_dyn_import_with_error(
               isolate, context,
@@ -1518,8 +1757,8 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
         v8::Local<v8::Module> dep_mod;
         v8::Local<v8::Value> dep_exc;
         bool dep_term = false;
-        if (!compile_mod(dep_resolved_id, dep_src, &dep_mod, &dep_exc,
-                         &dep_term)) {
+        if (!compile_mod(dep_resolved_id, dep_src, dep_cache, dep_has_cache,
+                         &dep_mod, &dep_exc, &dep_term)) {
           if (dep_term) {
             return v8::MaybeLocal<v8::Promise>();
           }
@@ -1567,14 +1806,17 @@ v8::MaybeLocal<v8::Promise> v8_dynamic_import_callback(
         "Module resolver was cleared during dynamic import()");
   }
 
-  // Commit staged modules and edges atomically after instantiation succeeds.
-  for (auto &kv : staged.modules) {
-    if (kv.second.IsEmpty()) continue;
-    v8::Local<v8::Module> m = kv.second.Get(isolate);
-    upsert_dynamic_module_locked(ctx_core, isolate, kv.first, m);
-  }
-  for (const auto &ekv : staged.resolved_edges) {
-    ctx_core->dynamic_resolved_edges[ekv.first] = ekv.second;
+  // Commit staged modules and edges atomically after instantiation succeeds
+  // (skipped when executing inside an isolated `persist_modules=false` load).
+  if (allow_persist) {
+    for (auto &kv : staged.modules) {
+      if (kv.second.IsEmpty()) continue;
+      v8::Local<v8::Module> m = kv.second.Get(isolate);
+      upsert_dynamic_module_locked(ctx_core, isolate, kv.first, m);
+    }
+    for (const auto &ekv : staged.resolved_edges) {
+      ctx_core->dynamic_resolved_edges[ekv.first] = ekv.second;
+    }
   }
 
   return finish_module(entry_mod);

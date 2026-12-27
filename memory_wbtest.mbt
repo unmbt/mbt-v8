@@ -408,3 +408,77 @@ test "V8-SSR-01..04: zero live isolates/contexts/values/buffers/slots across new
   assert_eq(host_registry.length(), base_reg)
   assert_eq(esm_resolver_registry.length(), base_esm)
 }
+
+///|
+test "V8-SSR-05: zero live isolates/contexts/values/slots across module code cache APIs" {
+  let base_iso = mbt_v8_live_isolates()
+  let base_ctx = mbt_v8_live_contexts()
+  let base_val = mbt_v8_live_values()
+  let base_buf = mbt_v8_live_buffers()
+  let base_esm = esm_resolver_registry.length()
+
+  let dep_src = b"export const add = (a: number, b: number): number => a + b;"
+  let entry_src = b"import { add } from './dep.ts'; export const val = add(20, 22);"
+
+  let warm_iso = Isolate::new()
+  let dep_cache = warm_iso.compile_module_code_cache("./dep.ts", dep_src)
+  let entry_cache = warm_iso.compile_module_code_cache("entry.ts", entry_src)
+  warm_iso.dispose()
+
+  for i in 0..<10 {
+    let iso = Isolate::new()
+    let ctx = Context::new(iso)
+    let (ev, ns) = ctx.load_esm_with_cache(
+      "entry.ts",
+      entry_src,
+      entry_code_cache=entry_cache,
+      (_r, spec) => {
+        if spec == "./dep.ts" {
+          ("./dep.ts", dep_src, Some(dep_cache))
+        } else {
+          raise ModuleError(message="missing", stack="", line=-1, column=-1)
+        }
+      },
+      persist_modules=i % 2 == 0,
+      strict_cache=true,
+    )
+    ctx.perform_microtask_checkpoint(timeout_ms=200)
+    let v = ns.get_property(ctx, "val")
+    assert_eq(v.to_int32(ctx), 42)
+    v.dispose()
+    ev.dispose()
+    ns.dispose()
+
+    // Also exercise strict_cache rejection path (must leak nothing)
+    try
+      ctx.load_esm_with_cache(
+        "reject.ts",
+        entry_src,
+        entry_code_cache=b"bad-cache-bytes",
+        (_r, _s) => {
+          raise ModuleError(message="none", stack="", line=-1, column=-1)
+        },
+        persist_modules=false,
+        strict_cache=true,
+      )
+    catch {
+      CodeCacheRejected(_) => ()
+      other => fail("expected CodeCacheRejected, got \{other}")
+    } noraise {
+      (e, n) => {
+        e.dispose()
+        n.dispose()
+        fail("expected CodeCacheRejected")
+      }
+    }
+
+    ctx.dispose()
+    iso.dispose()
+  }
+
+  assert_eq(mbt_v8_live_isolates(), base_iso)
+  assert_eq(mbt_v8_live_contexts(), base_ctx)
+  assert_eq(mbt_v8_live_values(), base_val)
+  assert_eq(mbt_v8_live_buffers(), base_buf)
+  assert_eq(esm_resolver_registry.length(), base_esm)
+}

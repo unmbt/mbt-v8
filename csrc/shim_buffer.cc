@@ -68,11 +68,13 @@ int32_t mbt_v8_buffer_new(
   {
     v8::Locker locker(isolate);
     v8::Isolate::Scope isolate_scope(isolate);
+    const size_t req_len = static_cast<size_t>(byte_length);
     if (core->bounded_allocator != nullptr &&
-        !core->bounded_allocator->can_allocate(static_cast<size_t>(byte_length))) {
-      isolate->LowMemoryNotification();
-      if (!core->bounded_allocator->can_allocate(
-              static_cast<size_t>(byte_length))) {
+        !core->bounded_allocator->can_allocate(req_len)) {
+      if (req_len <= core->max_heap_bytes) {
+        isolate->LowMemoryNotification();
+      }
+      if (!core->bounded_allocator->can_allocate(req_len)) {
         write_error_frame(
             out_err, -1, -1,
             "V8Buffer allocation exceeds Isolate max_heap_mb limit", "");
@@ -80,8 +82,9 @@ int32_t mbt_v8_buffer_new(
       }
     }
     bs = v8::ArrayBuffer::NewBackingStore(
-        isolate, static_cast<size_t>(byte_length),
-        v8::BackingStoreInitializationMode::kZeroInitialized);
+        isolate, req_len,
+        v8::BackingStoreInitializationMode::kZeroInitialized,
+        v8::BackingStoreOnFailureMode::kReturnNull);
   }
   if (!bs) {
     write_error_frame(out_err, -1, -1, "Failed to allocate V8 BackingStore", "");
@@ -125,10 +128,13 @@ int32_t mbt_v8_buffer_from_bytes(
   {
     v8::Locker locker(isolate);
     v8::Isolate::Scope isolate_scope(isolate);
+    const size_t req_len = static_cast<size_t>(len);
     if (core->bounded_allocator != nullptr &&
-        !core->bounded_allocator->can_allocate(static_cast<size_t>(len))) {
-      isolate->LowMemoryNotification();
-      if (!core->bounded_allocator->can_allocate(static_cast<size_t>(len))) {
+        !core->bounded_allocator->can_allocate(req_len)) {
+      if (req_len <= core->max_heap_bytes) {
+        isolate->LowMemoryNotification();
+      }
+      if (!core->bounded_allocator->can_allocate(req_len)) {
         write_error_frame(
             out_err, -1, -1,
             "V8Buffer allocation exceeds Isolate max_heap_mb limit", "");
@@ -136,8 +142,10 @@ int32_t mbt_v8_buffer_from_bytes(
       }
     }
     bs = v8::ArrayBuffer::NewBackingStore(
-        isolate, static_cast<size_t>(len),
-        v8::BackingStoreInitializationMode::kUninitialized);
+        isolate, req_len,
+        len > 0 ? v8::BackingStoreInitializationMode::kUninitialized
+                : v8::BackingStoreInitializationMode::kZeroInitialized,
+        v8::BackingStoreOnFailureMode::kReturnNull);
   }
   if (!bs) {
     write_error_frame(out_err, -1, -1, "Failed to allocate V8 BackingStore", "");
@@ -299,7 +307,18 @@ int32_t mbt_v8_buffer_attach_global(
                                  MBT_V8_ERR_INVALID_ARG, out_err);
   }
 
-  // H5 fix: guard shrunk resizable ArrayBuffer offset and handle SharedArrayBuffer cleanly.
+  // H5 + Hardening fix: reject aliasing a non-shared resizable BackingStore
+  // into a second JSArrayBuffer (which violates V8's single-owner invariant
+  // and risks OOB/PROT_NONE crashes on rab.resize(0)), guard shrunk offsets,
+  // and verify u8.IsEmpty().
+  if (!(*buf_h->backing_store)->IsShared() &&
+      (*buf_h->backing_store)->IsResizableByUserJavaScript()) {
+    write_error_frame(
+        out_err, -1, -1,
+        "Cannot attach a resizable ArrayBuffer backing store as a new JS view",
+        "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
   const size_t store_len = (*buf_h->backing_store)->ByteLength();
   if (buf_h->byte_offset > store_len) {
     write_error_frame(
@@ -312,15 +331,24 @@ int32_t mbt_v8_buffer_attach_global(
   if ((*buf_h->backing_store)->IsShared()) {
     v8::Local<v8::SharedArrayBuffer> sab =
         v8::SharedArrayBuffer::New(isolate, *buf_h->backing_store);
-    u8 = v8::Uint8Array::New(sab, buf_h->byte_offset, eff_len);
+    if (!sab.IsEmpty()) {
+      u8 = v8::Uint8Array::New(sab, buf_h->byte_offset, eff_len);
+    }
   } else {
     v8::Local<v8::ArrayBuffer> ab =
         v8::ArrayBuffer::New(isolate, *buf_h->backing_store);
-    u8 = v8::Uint8Array::New(ab, buf_h->byte_offset, eff_len);
+    if (!ab.IsEmpty()) {
+      u8 = v8::Uint8Array::New(ab, buf_h->byte_offset, eff_len);
+    }
+  }
+  if (u8.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+    return write_try_catch_error(core, isolate, context, try_catch,
+                                 MBT_V8_ERR_RUNTIME, out_err);
   }
 
   bool ok = false;
-  if (!context->Global()->Set(context, prop_name, u8).To(&ok) || !ok) {
+  if (!context->Global()->Set(context, prop_name, u8).To(&ok) || !ok ||
+      is_terminated_or_requested(core, isolate, try_catch)) {
     return write_try_catch_error(core, isolate, context, try_catch,
                                  MBT_V8_ERR_RUNTIME, out_err);
   }
@@ -365,6 +393,14 @@ int32_t mbt_v8_buffer_to_value(
     v8::TryCatch try_catch(isolate);
     EvalGuard eval_guard(core, 0);
 
+    if (!(*buf_h->backing_store)->IsShared() &&
+        (*buf_h->backing_store)->IsResizableByUserJavaScript()) {
+      write_error_frame(
+          out_err, -1, -1,
+          "Cannot wrap a resizable ArrayBuffer backing store as a new JS view",
+          "");
+      return MBT_V8_ERR_INVALID_ARG;
+    }
     const size_t store_len = (*buf_h->backing_store)->ByteLength();
     if (buf_h->byte_offset > store_len) {
       write_error_frame(
@@ -377,11 +413,15 @@ int32_t mbt_v8_buffer_to_value(
     if ((*buf_h->backing_store)->IsShared()) {
       v8::Local<v8::SharedArrayBuffer> sab =
           v8::SharedArrayBuffer::New(isolate, *buf_h->backing_store);
-      u8 = v8::Uint8Array::New(sab, buf_h->byte_offset, eff_len);
+      if (!sab.IsEmpty()) {
+        u8 = v8::Uint8Array::New(sab, buf_h->byte_offset, eff_len);
+      }
     } else {
       v8::Local<v8::ArrayBuffer> ab =
           v8::ArrayBuffer::New(isolate, *buf_h->backing_store);
-      u8 = v8::Uint8Array::New(ab, buf_h->byte_offset, eff_len);
+      if (!ab.IsEmpty()) {
+        u8 = v8::Uint8Array::New(ab, buf_h->byte_offset, eff_len);
+      }
     }
     if (u8.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
       return write_try_catch_error(core, isolate, context, try_catch,
@@ -447,6 +487,11 @@ int32_t mbt_v8_buffer_write_bytes(
     write_error_frame(out_err, -1, -1, "V8Buffer has been disposed", "");
     return MBT_V8_ERR_ISOLATE_DISPOSED;
   }
+  if ((*buf_h->backing_store)->IsImmutable()) {
+    write_error_frame(out_err, -1, -1,
+                      "Cannot write to an immutable V8Buffer backing store", "");
+    return MBT_V8_ERR_INVALID_ARG;
+  }
   const size_t eff_len = effective_buffer_length(buf_h);
   const int32_t src_len =
       src_bytes != nullptr ? Moonbit_array_length(src_bytes) : 0;
@@ -505,6 +550,11 @@ int32_t mbt_v8_buffer_set_byte(
       !(*buf_h->backing_store)) {
     write_error_frame(out_err, -1, -1, "V8Buffer has been disposed", "");
     return MBT_V8_ERR_ISOLATE_DISPOSED;
+  }
+  if ((*buf_h->backing_store)->IsImmutable()) {
+    write_error_frame(out_err, -1, -1,
+                      "Cannot write to an immutable V8Buffer backing store", "");
+    return MBT_V8_ERR_INVALID_ARG;
   }
   const size_t eff_len = effective_buffer_length(buf_h);
   if (index < 0 || static_cast<size_t>(index) >= eff_len) {

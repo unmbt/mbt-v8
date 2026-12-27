@@ -30,11 +30,27 @@
 
 ## 安装
 
+### 下游消费项目接入（推荐）
+
+在你的 MoonBit Native 项目中添加 `unmbt/v8`（或在 `moon.work` 中作为本地成员引入），然后执行一步 `--consumer` 配置：自动拉取当前平台匹配的 `libv8_monolith`，并将规范化链接路径写入 `unmbt/v8/moon.pkg` 与消费包 `moon.pkg`：
+
 ```bash
 moon add unmbt/v8
+moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer
+moon test --target native
 ```
 
-拉取匹配当前平台的预编译 V8 静态库并自动对齐 `moon.pkg`（纯 MoonBit `.mbtx`，零 Node.js 依赖）：
+对于多包工作区（例如 `moon.work` 本地成员 `../mbt-v8` 供 `packages/my-app/moon.pkg` 消费）：
+
+```bash
+moonx ../mbt-v8/scripts/fetch_v8.mbtx --consumer --pkg-dir ../mbt-v8 --target-pkg packages/my-app/moon.pkg
+```
+
+可附加 `--print-link-json` 在标准输出仅打印纯 JSON 格式的 `cc`、`stub-cc`、`stub-cc-flags` 与 `cc-link-flags` 供自定义构建脚本消费。
+
+### 独立开发 `mbt-v8` 仓库
+
+拉取匹配当前平台的预编译 V8 静态库并自动对齐工作区 `moon.pkg`（纯 MoonBit `.mbtx`，零 Node.js 依赖）：
 
 ```bash
 moonx scripts/fetch_v8.mbtx --configure

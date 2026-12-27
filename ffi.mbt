@@ -223,6 +223,7 @@ extern "c" fn mbt_v8_value_new_uint8_array(
 extern "c" fn mbt_v8_value_to_int32(
   context_handle : RawContext,
   value_handle : RawValue,
+  timeout_ms : Int32,
   out_int32 : Ref[Int32],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_value_to_int32"
@@ -233,6 +234,7 @@ extern "c" fn mbt_v8_value_get_property(
   context_handle : RawContext,
   obj_handle : RawValue,
   key_utf16 : String,
+  timeout_ms : Int32,
   out_value : Ref[RawValue],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_value_get_property"
@@ -244,6 +246,7 @@ extern "c" fn mbt_v8_value_set_property(
   obj_handle : RawValue,
   key_utf16 : String,
   val_handle : RawValue,
+  timeout_ms : Int32,
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_value_set_property"
 
@@ -253,6 +256,7 @@ extern "c" fn mbt_v8_value_delete_property(
   context_handle : RawContext,
   obj_handle : RawValue,
   key_utf16 : String,
+  timeout_ms : Int32,
   out_deleted : Ref[Int32],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_value_delete_property"
@@ -263,6 +267,7 @@ extern "c" fn mbt_v8_value_get_index(
   context_handle : RawContext,
   obj_handle : RawValue,
   index : Int32,
+  timeout_ms : Int32,
   out_value : Ref[RawValue],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_value_get_index"
@@ -274,6 +279,7 @@ extern "c" fn mbt_v8_value_set_index(
   obj_handle : RawValue,
   index : Int32,
   val_handle : RawValue,
+  timeout_ms : Int32,
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_value_set_index"
 
@@ -637,6 +643,7 @@ extern "c" fn mbt_v8_value_promise_result_utf16(
 extern "c" fn mbt_v8_value_promise_result_value(
   context_handle : RawContext,
   value_handle : RawValue,
+  timeout_ms : Int32,
   out_value : Ref[RawValue],
   out_err : Ref[Bytes],
 ) -> Int32 = "mbt_v8_value_promise_result_value"

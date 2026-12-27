@@ -322,11 +322,15 @@ int32_t mbt_v8_isolate_new(
   isolate->SetHostImportModuleDynamicallyCallback(v8_dynamic_import_callback);
   isolate->SetHostInitializeImportMetaObjectCallback(
       v8_init_import_meta_callback);
-  if (max_heap_bytes > 0) {
+  {
     v8::Locker locker(isolate);
     v8::Isolate::Scope isolate_scope(isolate);
-    isolate->AddNearHeapLimitCallback(v8_near_heap_limit_callback, core);
-    isolate->AutomaticallyRestoreInitialHeapLimit(0.5);
+    isolate->SetCaptureStackTraceForUncaughtExceptions(
+        true, 10, v8::StackTrace::kDetailed);
+    if (max_heap_bytes > 0) {
+      isolate->AddNearHeapLimitCallback(v8_near_heap_limit_callback, core);
+      isolate->AutomaticallyRestoreInitialHeapLimit(0.5);
+    }
   }
   g_live_isolates.fetch_add(1, std::memory_order_relaxed);
 

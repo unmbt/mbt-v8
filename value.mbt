@@ -230,10 +230,16 @@ pub fn V8Value::to_double(
 
 ///|
 /// Coerce this `V8Value` to an `Int32` (`Int32Value`) inside `ctx`.
-pub fn V8Value::to_int32(self : V8Value, ctx : Context) -> Int32 raise V8Error {
+/// Optional `timeout_ms` guards against malicious `valueOf`/`toPrimitive` hooks.
+pub fn V8Value::to_int32(
+  self : V8Value,
+  ctx : Context,
+  timeout_ms? : Int32,
+) -> Int32 raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   let out_num = Ref(0)
   let out_err = Ref(b"")
-  let status = mbt_v8_value_to_int32(ctx.raw, self.raw, out_num, out_err)
+  let status = mbt_v8_value_to_int32(ctx.raw, self.raw, t_ms, out_num, out_err)
   if status != 0 {
     raise v8_error_from_status(status, out_err.val)
   }
@@ -242,17 +248,21 @@ pub fn V8Value::to_int32(self : V8Value, ctx : Context) -> Int32 raise V8Error {
 
 ///|
 /// Read property `key` from this JS `Object` inside `ctx`.
+/// Optional `timeout_ms` guards against infinite-loop getters or Proxy traps.
 pub fn V8Value::get_property(
   self : V8Value,
   ctx : Context,
   key : String,
+  timeout_ms? : Int32,
 ) -> V8Value raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   let out_val = Ref(mbt_v8_value_placeholder())
   let out_err = Ref(b"")
   let status = mbt_v8_value_get_property(
     ctx.raw,
     self.raw,
     key,
+    t_ms,
     out_val,
     out_err,
   )
@@ -264,18 +274,22 @@ pub fn V8Value::get_property(
 
 ///|
 /// Set property `key` to `val` on this JS `Object` inside `ctx`.
+/// Optional `timeout_ms` guards against infinite-loop setters or Proxy traps.
 pub fn V8Value::set_property(
   self : V8Value,
   ctx : Context,
   key : String,
   val : V8Value,
+  timeout_ms? : Int32,
 ) -> Unit raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   let out_err = Ref(b"")
   let status = mbt_v8_value_set_property(
     ctx.raw,
     self.raw,
     key,
     val.raw,
+    t_ms,
     out_err,
   )
   if status != 0 {
@@ -286,17 +300,21 @@ pub fn V8Value::set_property(
 ///|
 /// Delete property `key` from this JS `Object` inside `ctx`, returning whether
 /// the deletion succeeded.
+/// Optional `timeout_ms` guards against infinite-loop Proxy `deleteProperty` traps.
 pub fn V8Value::delete_property(
   self : V8Value,
   ctx : Context,
   key : String,
+  timeout_ms? : Int32,
 ) -> Bool raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   let out_deleted = Ref(0)
   let out_err = Ref(b"")
   let status = mbt_v8_value_delete_property(
     ctx.raw,
     self.raw,
     key,
+    t_ms,
     out_deleted,
     out_err,
   )
@@ -308,17 +326,21 @@ pub fn V8Value::delete_property(
 
 ///|
 /// Read element at non-negative integer `index` from this JS `Object`/`Array`.
+/// Optional `timeout_ms` guards against infinite-loop getters or Proxy traps.
 pub fn V8Value::get_index(
   self : V8Value,
   ctx : Context,
   index : Int32,
+  timeout_ms? : Int32,
 ) -> V8Value raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   let out_val = Ref(mbt_v8_value_placeholder())
   let out_err = Ref(b"")
   let status = mbt_v8_value_get_index(
     ctx.raw,
     self.raw,
     index,
+    t_ms,
     out_val,
     out_err,
   )
@@ -330,18 +352,22 @@ pub fn V8Value::get_index(
 
 ///|
 /// Set element at non-negative integer `index` to `val` on this JS `Object`/`Array`.
+/// Optional `timeout_ms` guards against infinite-loop setters or Proxy traps.
 pub fn V8Value::set_index(
   self : V8Value,
   ctx : Context,
   index : Int32,
   val : V8Value,
+  timeout_ms? : Int32,
 ) -> Unit raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   let out_err = Ref(b"")
   let status = mbt_v8_value_set_index(
     ctx.raw,
     self.raw,
     index,
     val.raw,
+    t_ms,
     out_err,
   )
   if status != 0 {

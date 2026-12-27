@@ -34,17 +34,21 @@ pub fn V8Value::promise_state(
 /// - If `self` is not a `Promise`, raises `InvalidArgument`.
 /// - If `self` is still `Pending`, raises `RuntimeError`.
 /// - If `self` is `Rejected`, marks the rejection handled and raises a
-///   `RuntimeError` with the native `Error` message and stack trace (without
-///   invoking untrusted getters on arbitrary thrown objects).
+///   `RuntimeError` with the error message and side-effect-free V8 stack trace
+///   (never invoking `.stack` getters). Optional `timeout_ms` bounds message
+///   formatting against malicious `toString()` / `.message` getters.
 pub fn V8Value::promise_result(
   self : V8Value,
   ctx : Context,
+  timeout_ms? : Int32,
 ) -> V8Value raise V8Error {
+  let t_ms = validate_timeout_ms(timeout_ms)
   let out_val = Ref(mbt_v8_value_placeholder())
   let out_err = Ref(b"")
   let status = mbt_v8_value_promise_result_value(
     ctx.raw,
     self.raw,
+    t_ms,
     out_val,
     out_err,
   )

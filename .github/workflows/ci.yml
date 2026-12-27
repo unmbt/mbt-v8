@@ -150,6 +150,11 @@ jobs:
         run: |
           moonx scripts/run_asan.mbtx
 
+      - name: Run external consumer integration test (Debug & Release)
+        shell: bash
+        run: |
+          moonx scripts/test_consumer.mbtx
+
   test262-full:
     name: Full TC39 Test262 Suite (${{ matrix.target }})
     if: github.event_name == 'workflow_dispatch'

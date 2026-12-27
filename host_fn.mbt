@@ -3,6 +3,7 @@ priv enum HostFnEntry {
   Plain((Array[String]) -> String raise V8Error)
   WithCtx((Context, Array[String]) -> String raise V8Error)
   ValueFn((Context, Array[V8Value]) -> V8Value raise V8Error)
+  Tombstone
 }
 
 ///|
@@ -127,6 +128,13 @@ fn host_dispatch_trampoline(
       encode_host_reply(
         b'\x01',
         @utf8.encode("Host callback slot kind mismatch"),
+      )
+    Some(Tombstone) =>
+      encode_host_reply(
+        b'\x01',
+        @utf8.encode(
+          "Host callback slot \{slot_id} not found for context \{context_id}",
+        ),
       )
   }
 }
@@ -300,6 +308,30 @@ fn Context::alloc_host_slot(
 }
 
 ///|
+/// Roll back a specific `slot_id` safely even if a re-entrant JS setter
+/// registered additional slots (or disposed the context) before this call
+/// failed.
+fn rollback_host_slot(
+  context_id : Int32,
+  slot_id : Int32,
+  slots : Array[HostFnEntry],
+) -> Unit {
+  if slot_id >= 0 && slot_id < slots.length() {
+    if slot_id == slots.length() - 1 {
+      ignore(slots.pop())
+    } else {
+      slots[slot_id] = Tombstone
+    }
+  }
+  while !slots.is_empty() && slots[slots.length() - 1] is Tombstone {
+    ignore(slots.pop())
+  }
+  if slots.is_empty() && host_registry.contains(context_id) {
+    host_cleanup_empty_slots(context_id)
+  }
+}
+
+///|
 /// Register a MoonBit host function on `globalThis[name]` of this `Context`.
 /// Supports re-entrant `ctx.eval_js(...)` calls and propagating `V8Error` back
 /// into JavaScript as a catchable `Error`.
@@ -322,10 +354,7 @@ pub fn Context::register_fn(
     out_err,
   )
   if status != 0 {
-    ignore(slots.pop())
-    if slots.is_empty() {
-      host_cleanup_empty_slots(self.id)
-    }
+    rollback_host_slot(self.id, slot_id, slots)
     raise v8_error_from_status(status, out_err.val)
   }
 }
@@ -351,10 +380,7 @@ pub fn Context::register_ctx_fn(
     out_err,
   )
   if status != 0 {
-    ignore(slots.pop())
-    if slots.is_empty() {
-      host_cleanup_empty_slots(self.id)
-    }
+    rollback_host_slot(self.id, slot_id, slots)
     raise v8_error_from_status(status, out_err.val)
   }
 }
@@ -381,10 +407,7 @@ pub fn Context::register_value_fn(
     out_err,
   )
   if status != 0 {
-    ignore(slots.pop())
-    if slots.is_empty() {
-      host_cleanup_empty_slots(self.id)
-    }
+    rollback_host_slot(self.id, slot_id, slots)
     raise v8_error_from_status(status, out_err.val)
   }
 }
@@ -395,6 +418,12 @@ pub fn Context::register_value_fn(
 ///
 /// The returned `V8Value` can be attached to private host objects via
 /// `V8Value::set_property` or passed directly as a callback argument.
+///
+/// Lifecycle note: each call allocates a slot in the `Context`'s host callback
+/// table that remains retained until `ctx.dispose()` or `iso.dispose()` is
+/// called (even if the returned JS `Function` is garbage-collected earlier).
+/// Create reusable host functions during context bootstrap rather than
+/// allocating unboundedly per request on long-lived contexts.
 pub fn Context::new_value_fn(
   self : Context,
   name~ : String = "",
@@ -411,10 +440,7 @@ pub fn Context::new_value_fn(
     out_err,
   )
   if status != 0 {
-    ignore(slots.pop())
-    if slots.is_empty() {
-      host_cleanup_empty_slots(self.id)
-    }
+    rollback_host_slot(self.id, slot_id, slots)
     raise v8_error_from_status(status, out_err.val)
   }
   { raw: out_val.val, }

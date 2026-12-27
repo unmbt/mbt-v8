@@ -357,6 +357,7 @@ MOONBIT_FFI_EXPORT
 int32_t mbt_v8_value_promise_result_value(
     void *context_handle,
     void *value_handle,
+    int32_t timeout_ms,
     void **out_value,
     moonbit_bytes_t *out_err) {
   MbtContextCore *ctx_core = nullptr;
@@ -381,7 +382,7 @@ int32_t mbt_v8_value_promise_result_value(
     v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
     v8::Context::Scope context_scope(context);
     v8::TryCatch try_catch(isolate);
-    EvalGuard eval_guard(core, 0);
+    EvalGuard eval_guard(core, timeout_ms);
 
     v8::Local<v8::Value> val = val_h->global_val->Get(isolate);
     if (!val->IsPromise()) {
@@ -400,6 +401,7 @@ int32_t mbt_v8_value_promise_result_value(
           core, isolate, context, try_catch, exc, out_err);
     }
 
+    eval_guard.stop_watchdog();
     v8::Local<v8::Value> res = promise->Result();
     type_tag = classify_v8_value(res);
     global_val = new v8::Global<v8::Value>(isolate, res);

@@ -291,6 +291,11 @@ int32_t mbt_v8_value_new_primitive(
         return MBT_V8_ERR_INVALID_ARG;
     }
 
+    if (val.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+
     type_tag = classify_v8_value(val);
     global_val = new v8::Global<v8::Value>(isolate, val);
   }
@@ -635,7 +640,16 @@ int32_t mbt_v8_value_new_int32(
     v8::Locker locker(isolate);
     v8::Isolate::Scope isolate_scope(isolate);
     v8::HandleScope handle_scope(isolate);
+    v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
+    v8::Context::Scope context_scope(context);
+    v8::TryCatch try_catch(isolate);
+    EvalGuard eval_guard(core, 0);
+
     v8::Local<v8::Value> val = v8::Integer::New(isolate, int_val);
+    if (val.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
     global_val = new v8::Global<v8::Value>(isolate, val);
   }
 
@@ -752,10 +766,13 @@ int32_t mbt_v8_value_new_uint8_array(
     v8::TryCatch try_catch(isolate);
     EvalGuard eval_guard(core, 0);
 
+    const size_t req_len = static_cast<size_t>(len);
     if (core->bounded_allocator != nullptr &&
-        !core->bounded_allocator->can_allocate(static_cast<size_t>(len))) {
-      isolate->LowMemoryNotification();
-      if (!core->bounded_allocator->can_allocate(static_cast<size_t>(len))) {
+        !core->bounded_allocator->can_allocate(req_len)) {
+      if (req_len <= core->max_heap_bytes) {
+        isolate->LowMemoryNotification();
+      }
+      if (!core->bounded_allocator->can_allocate(req_len)) {
         write_error_frame(
             out_err, -1, -1,
             "Uint8Array allocation exceeds Isolate max_heap_mb limit", "");
@@ -764,9 +781,10 @@ int32_t mbt_v8_value_new_uint8_array(
     }
 
     std::shared_ptr<v8::BackingStore> bs = v8::ArrayBuffer::NewBackingStore(
-        isolate, static_cast<size_t>(len),
+        isolate, req_len,
         len > 0 ? v8::BackingStoreInitializationMode::kUninitialized
-                : v8::BackingStoreInitializationMode::kZeroInitialized);
+                : v8::BackingStoreInitializationMode::kZeroInitialized,
+        v8::BackingStoreOnFailureMode::kReturnNull);
     if (!bs) {
       write_error_frame(out_err, -1, -1,
                         "Failed to allocate Uint8Array BackingStore", "");
@@ -774,13 +792,16 @@ int32_t mbt_v8_value_new_uint8_array(
                                       : MBT_V8_ERR_INTERNAL;
     }
     if (len > 0 && bs->Data() != nullptr) {
-      std::memcpy(bs->Data(), data, static_cast<size_t>(len));
+      std::memcpy(bs->Data(), data, req_len);
     }
 
     v8::Local<v8::ArrayBuffer> ab =
         v8::ArrayBuffer::New(isolate, std::move(bs));
-    v8::Local<v8::Uint8Array> u8 =
-        v8::Uint8Array::New(ab, 0, static_cast<size_t>(len));
+    if (ab.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
+    v8::Local<v8::Uint8Array> u8 = v8::Uint8Array::New(ab, 0, req_len);
     if (u8.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
       return write_try_catch_error(core, isolate, context, try_catch,
                                    MBT_V8_ERR_RUNTIME, out_err);
@@ -797,6 +818,7 @@ MOONBIT_FFI_EXPORT
 int32_t mbt_v8_value_to_int32(
     void *context_handle,
     void *value_handle,
+    int32_t timeout_ms,
     int32_t *out_int32,
     moonbit_bytes_t *out_err) {
   MbtContextCore *ctx_core = nullptr;
@@ -817,7 +839,7 @@ int32_t mbt_v8_value_to_int32(
   v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
   v8::Context::Scope context_scope(context);
   v8::TryCatch try_catch(isolate);
-  EvalGuard eval_guard(core, 0);
+  EvalGuard eval_guard(core, timeout_ms);
 
   v8::Local<v8::Value> val = val_h->global_val->Get(isolate);
   int32_t num = 0;
@@ -826,6 +848,7 @@ int32_t mbt_v8_value_to_int32(
     return write_try_catch_error(core, isolate, context, try_catch,
                                  MBT_V8_ERR_RUNTIME, out_err);
   }
+  eval_guard.stop_watchdog();
   if (out_int32 != nullptr) {
     *out_int32 = num;
   }
@@ -837,6 +860,7 @@ int32_t mbt_v8_value_get_property(
     void *context_handle,
     void *obj_handle,
     moonbit_string_t key_utf16,
+    int32_t timeout_ms,
     void **out_value,
     moonbit_bytes_t *out_err) {
   MbtContextCore *ctx_core = nullptr;
@@ -861,7 +885,7 @@ int32_t mbt_v8_value_get_property(
     v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
     v8::Context::Scope context_scope(context);
     v8::TryCatch try_catch(isolate);
-    EvalGuard eval_guard(core, 0);
+    EvalGuard eval_guard(core, timeout_ms);
 
     v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
     if (!raw_obj->IsObject()) {
@@ -882,6 +906,7 @@ int32_t mbt_v8_value_get_property(
                                    MBT_V8_ERR_RUNTIME, out_err);
     }
 
+    eval_guard.stop_watchdog();
     type_tag = classify_v8_value(prop_val);
     global_val = new v8::Global<v8::Value>(isolate, prop_val);
   }
@@ -896,6 +921,7 @@ int32_t mbt_v8_value_set_property(
     void *obj_handle,
     moonbit_string_t key_utf16,
     void *val_handle,
+    int32_t timeout_ms,
     moonbit_bytes_t *out_err) {
   MbtContextCore *ctx_core = nullptr;
   MbtValueHandle *obj_h = nullptr;
@@ -921,7 +947,7 @@ int32_t mbt_v8_value_set_property(
   v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
   v8::Context::Scope context_scope(context);
   v8::TryCatch try_catch(isolate);
-  EvalGuard eval_guard(core, 0);
+  EvalGuard eval_guard(core, timeout_ms);
 
   v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
   if (!raw_obj->IsObject()) {
@@ -942,6 +968,7 @@ int32_t mbt_v8_value_set_property(
     return write_try_catch_error(core, isolate, context, try_catch,
                                  MBT_V8_ERR_RUNTIME, out_err);
   }
+  eval_guard.stop_watchdog();
   if (!ok) {
     write_error_frame(out_err, -1, -1,
                       "Failed to set property on target object", "");
@@ -955,6 +982,7 @@ int32_t mbt_v8_value_delete_property(
     void *context_handle,
     void *obj_handle,
     moonbit_string_t key_utf16,
+    int32_t timeout_ms,
     int32_t *out_deleted,
     moonbit_bytes_t *out_err) {
   MbtContextCore *ctx_core = nullptr;
@@ -975,7 +1003,7 @@ int32_t mbt_v8_value_delete_property(
   v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
   v8::Context::Scope context_scope(context);
   v8::TryCatch try_catch(isolate);
-  EvalGuard eval_guard(core, 0);
+  EvalGuard eval_guard(core, timeout_ms);
 
   v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
   if (!raw_obj->IsObject()) {
@@ -995,6 +1023,7 @@ int32_t mbt_v8_value_delete_property(
     return write_try_catch_error(core, isolate, context, try_catch,
                                  MBT_V8_ERR_RUNTIME, out_err);
   }
+  eval_guard.stop_watchdog();
   if (out_deleted != nullptr) {
     *out_deleted = deleted ? 1 : 0;
   }
@@ -1006,6 +1035,7 @@ int32_t mbt_v8_value_get_index(
     void *context_handle,
     void *obj_handle,
     int32_t index,
+    int32_t timeout_ms,
     void **out_value,
     moonbit_bytes_t *out_err) {
   MbtContextCore *ctx_core = nullptr;
@@ -1034,7 +1064,7 @@ int32_t mbt_v8_value_get_index(
     v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
     v8::Context::Scope context_scope(context);
     v8::TryCatch try_catch(isolate);
-    EvalGuard eval_guard(core, 0);
+    EvalGuard eval_guard(core, timeout_ms);
 
     v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
     if (!raw_obj->IsObject()) {
@@ -1052,6 +1082,7 @@ int32_t mbt_v8_value_get_index(
                                    MBT_V8_ERR_RUNTIME, out_err);
     }
 
+    eval_guard.stop_watchdog();
     type_tag = classify_v8_value(elem);
     global_val = new v8::Global<v8::Value>(isolate, elem);
   }
@@ -1066,6 +1097,7 @@ int32_t mbt_v8_value_set_index(
     void *obj_handle,
     int32_t index,
     void *val_handle,
+    int32_t timeout_ms,
     moonbit_bytes_t *out_err) {
   MbtContextCore *ctx_core = nullptr;
   MbtValueHandle *obj_h = nullptr;
@@ -1095,7 +1127,7 @@ int32_t mbt_v8_value_set_index(
   v8::Local<v8::Context> context = ctx_core->global_ctx.Get(isolate);
   v8::Context::Scope context_scope(context);
   v8::TryCatch try_catch(isolate);
-  EvalGuard eval_guard(core, 0);
+  EvalGuard eval_guard(core, timeout_ms);
 
   v8::Local<v8::Value> raw_obj = obj_h->global_val->Get(isolate);
   if (!raw_obj->IsObject()) {
@@ -1113,6 +1145,7 @@ int32_t mbt_v8_value_set_index(
     return write_try_catch_error(core, isolate, context, try_catch,
                                  MBT_V8_ERR_RUNTIME, out_err);
   }
+  eval_guard.stop_watchdog();
   if (!ok) {
     write_error_frame(out_err, -1, -1, "Failed to set index on target object",
                       "");

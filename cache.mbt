@@ -35,6 +35,9 @@ pub fn Isolate::compile_code_cache(
 ///   via `unmbt/ts-strip` before compiling the cache.
 /// - Intended to accelerate repeated cold starts of large SSR ES module
 ///   bundles across worker Isolates in the same process.
+/// - Cache invalidation note: V8 validates source byte length rather than a
+///   full content hash (equal-length edits will silently execute stale bytecode
+///   unless callers key caches by source content hash / build revision).
 pub fn Isolate::compile_module_code_cache(
   self : Isolate,
   specifier : String,

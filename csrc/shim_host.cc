@@ -321,6 +321,17 @@ void v8_value_host_callback_trampoline(
     }
   }
 
+  const int argc = info.Length();
+  const size_t max_frame_bytes = core->max_host_args_bytes;
+  const size_t max_value_args = std::min<size_t>(
+      max_frame_bytes < 4u ? 0u : (max_frame_bytes - 4u) / 4u, 65536u);
+  if (argc < 0 || static_cast<size_t>(argc) > max_value_args) {
+    isolate->ThrowException(v8::Exception::RangeError(
+        v8::String::NewFromUtf8Literal(
+            isolate, "Host callback argument count exceeds maximum limit")));
+    return;
+  }
+
   MbtContextCore *ctx_core = lookup_and_retain_context(core, context_id);
   if (ctx_core == nullptr) {
     isolate->ThrowException(v8::Exception::Error(
@@ -333,7 +344,7 @@ void v8_value_host_callback_trampoline(
   frame.value_info = &info;
   {
     HostFrameGuard frame_guard(&frame);
-    dispatcher(context_id, slot_id, info.Length());
+    dispatcher(context_id, slot_id, argc);
 
     if (!isolate->IsExecutionTerminating() &&
         !core->terminate_requested.load(std::memory_order_acquire) &&
@@ -492,10 +503,15 @@ int32_t mbt_v8_context_new_value_fn(
         static_cast<uint64_t>(static_cast<uint32_t>(slot_id));
     v8::Local<v8::BigInt> slot_val =
         v8::BigInt::NewFromUnsigned(isolate, packed);
+    if (slot_val.IsEmpty() ||
+        is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_try_catch_error(core, isolate, context, try_catch,
+                                   MBT_V8_ERR_RUNTIME, out_err);
+    }
     v8::Local<v8::FunctionTemplate> tmpl = v8::FunctionTemplate::New(
         isolate, v8_value_host_callback_trampoline, slot_val);
     v8::Local<v8::Function> fn;
-    if (!tmpl->GetFunction(context).ToLocal(&fn) ||
+    if (tmpl.IsEmpty() || !tmpl->GetFunction(context).ToLocal(&fn) ||
         is_terminated_or_requested(core, isolate, try_catch)) {
       return write_try_catch_error(core, isolate, context, try_catch,
                                    MBT_V8_ERR_RUNTIME, out_err);
@@ -508,11 +524,15 @@ int32_t mbt_v8_context_new_value_fn(
       if (!v8::String::NewFromUtf8(
                isolate, reinterpret_cast<const char *>(name_utf8),
                v8::NewStringType::kNormal, name_len)
-               .ToLocal(&fn_name)) {
+               .ToLocal(&fn_name) ||
+          is_terminated_or_requested(core, isolate, try_catch)) {
         return write_try_catch_error(core, isolate, context, try_catch,
                                      MBT_V8_ERR_INVALID_ARG, out_err);
       }
       fn->SetName(fn_name);
+      if (is_terminated_or_requested(core, isolate, try_catch)) {
+        return write_termination_error(core, out_err);
+      }
     }
 
     global_val = new v8::Global<v8::Value>(isolate, fn);

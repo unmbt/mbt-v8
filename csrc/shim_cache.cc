@@ -26,10 +26,17 @@ int32_t mbt_v8_compile_code_cache(
   v8::Locker locker(isolate);
   v8::Isolate::Scope isolate_scope(isolate);
   v8::HandleScope handle_scope(isolate);
-  v8::Local<v8::Context> context = v8::Context::New(isolate);
-  v8::Context::Scope context_scope(context);
   v8::TryCatch try_catch(isolate);
   EvalGuard eval_guard(core, 0);
+  v8::Local<v8::Context> context = v8::Context::New(isolate);
+  if (context.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+    if (is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_termination_error(core, out_err);
+    }
+    write_error_frame(out_err, -1, -1, "Failed to create compilation context", "");
+    return MBT_V8_ERR_INTERNAL;
+  }
+  v8::Context::Scope context_scope(context);
 
   const int32_t code_len =
       js_source_utf8 != nullptr ? Moonbit_array_length(js_source_utf8) : 0;
@@ -57,6 +64,9 @@ int32_t mbt_v8_compile_code_cache(
 
   std::unique_ptr<v8::ScriptCompiler::CachedData> cached(
       v8::ScriptCompiler::CreateCodeCache(unbound));
+  if (is_terminated_or_requested(core, isolate, try_catch)) {
+    return write_termination_error(core, out_err);
+  }
   if (!cached || cached->data == nullptr || cached->length <= 0) {
     write_error_frame(out_err, -1, -1, "Failed to serialize V8 code cache", "");
     return MBT_V8_ERR_INTERNAL;
@@ -92,10 +102,17 @@ int32_t mbt_v8_compile_module_code_cache(
   v8::Locker locker(isolate);
   v8::Isolate::Scope isolate_scope(isolate);
   v8::HandleScope handle_scope(isolate);
-  v8::Local<v8::Context> context = v8::Context::New(isolate);
-  v8::Context::Scope context_scope(context);
   v8::TryCatch try_catch(isolate);
   EvalGuard eval_guard(core, 0);
+  v8::Local<v8::Context> context = v8::Context::New(isolate);
+  if (context.IsEmpty() || is_terminated_or_requested(core, isolate, try_catch)) {
+    if (is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_termination_error(core, out_err);
+    }
+    write_error_frame(out_err, -1, -1, "Failed to create compilation context", "");
+    return MBT_V8_ERR_INTERNAL;
+  }
+  v8::Context::Scope context_scope(context);
 
   const int32_t spec_len =
       specifier_utf8 != nullptr ? Moonbit_array_length(specifier_utf8) : 0;
@@ -134,8 +151,23 @@ int32_t mbt_v8_compile_module_code_cache(
                                  MBT_V8_ERR_SYNTAX, out_err);
   }
 
+  v8::Local<v8::UnboundModuleScript> unbound_mod =
+      mod->GetUnboundModuleScript();
+  if (unbound_mod.IsEmpty() ||
+      is_terminated_or_requested(core, isolate, try_catch)) {
+    if (is_terminated_or_requested(core, isolate, try_catch)) {
+      return write_termination_error(core, out_err);
+    }
+    write_error_frame(out_err, -1, -1,
+                      "Failed to obtain V8 UnboundModuleScript", "");
+    return MBT_V8_ERR_INTERNAL;
+  }
+
   std::unique_ptr<v8::ScriptCompiler::CachedData> cached(
-      v8::ScriptCompiler::CreateCodeCache(mod->GetUnboundModuleScript()));
+      v8::ScriptCompiler::CreateCodeCache(unbound_mod));
+  if (is_terminated_or_requested(core, isolate, try_catch)) {
+    return write_termination_error(core, out_err);
+  }
   if (!cached || cached->data == nullptr || cached->length <= 0) {
     write_error_frame(out_err, -1, -1,
                       "Failed to serialize V8 module code cache", "");

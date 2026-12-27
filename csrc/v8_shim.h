@@ -239,6 +239,7 @@ MOONBIT_FFI_EXPORT
 int32_t mbt_v8_value_to_int32(
   void *context_handle,
   void *value_handle,
+  int32_t timeout_ms,
   int32_t *out_int32,
   moonbit_bytes_t *out_err
 );
@@ -248,6 +249,7 @@ int32_t mbt_v8_value_get_property(
   void *context_handle,
   void *obj_handle,
   moonbit_string_t key_utf16,
+  int32_t timeout_ms,
   void **out_value,
   moonbit_bytes_t *out_err
 );
@@ -258,6 +260,7 @@ int32_t mbt_v8_value_set_property(
   void *obj_handle,
   moonbit_string_t key_utf16,
   void *val_handle,
+  int32_t timeout_ms,
   moonbit_bytes_t *out_err
 );
 
@@ -266,6 +269,7 @@ int32_t mbt_v8_value_delete_property(
   void *context_handle,
   void *obj_handle,
   moonbit_string_t key_utf16,
+  int32_t timeout_ms,
   int32_t *out_deleted,
   moonbit_bytes_t *out_err
 );
@@ -275,6 +279,7 @@ int32_t mbt_v8_value_get_index(
   void *context_handle,
   void *obj_handle,
   int32_t index,
+  int32_t timeout_ms,
   void **out_value,
   moonbit_bytes_t *out_err
 );
@@ -285,6 +290,7 @@ int32_t mbt_v8_value_set_index(
   void *obj_handle,
   int32_t index,
   void *val_handle,
+  int32_t timeout_ms,
   moonbit_bytes_t *out_err
 );
 
@@ -621,6 +627,7 @@ MOONBIT_FFI_EXPORT
 int32_t mbt_v8_value_promise_result_value(
   void *context_handle,
   void *value_handle,
+  int32_t timeout_ms,
   void **out_value,
   moonbit_bytes_t *out_err
 );
